@@ -137,8 +137,8 @@ public sealed partial class ChatService
         lock (_sync)
         {
             if (session.Role != null && _online.TryGetValue(session.Role.Id, out var s) && s == session) _online.Remove(session.Role.Id);
-            foreach (var group in session.ChatGroups) if (_groups.TryGetValue(group, out var members)) members.Remove(session);
-            session.ChatGroups.Clear();
+            foreach (var group in session.Social.ChatGroups) if (_groups.TryGetValue(group, out var members)) members.Remove(session);
+            session.Social.ChatGroups.Clear();
         }
     }
 
@@ -249,7 +249,7 @@ public sealed partial class ChatService
         {
             _recent.Remove((group, 0));
             if (_groups.Remove(group, out var members))
-                foreach (var member in members) member.ChatGroups.Remove(group);
+                foreach (var member in members) member.Social.ChatGroups.Remove(group);
         }
     }
 
@@ -273,8 +273,8 @@ public sealed partial class ChatService
                 if (_groups.Remove(group, out var members))
                     foreach (var member in members)
                     {
-                        member.ChatGroups.Remove(group);
-                        member.ChatDelivered.Remove((group, map.WorldScene));
+                        member.Social.ChatGroups.Remove(group);
+                        member.Social.ChatDelivered.Remove((group, map.WorldScene));
                     }
         }
         return Task.CompletedTask;
@@ -314,7 +314,7 @@ public sealed partial class ChatService
 
             case Cmd.GetJoinedChannel:
                 var joined = new GetJoinedChannelResponse { ChatResult = true };
-                lock (_sync) joined.ChannelList.AddRange(session.ChatGroups);
+                lock (_sync) joined.ChannelList.AddRange(session.Social.ChatGroups);
                 await DownAsync(session, cmd, joined);
                 break;
 
@@ -521,7 +521,7 @@ public sealed partial class ChatService
         {
             if (!_groups.TryGetValue(group, out var members)) _groups[group] = members = [];
             bool added = members.Add(session);
-            session.ChatGroups.Add(group);
+            session.Social.ChatGroups.Add(group);
             return added;
         }
     }
@@ -531,7 +531,7 @@ public sealed partial class ChatService
         lock (_sync)
         {
             if (_groups.TryGetValue(group, out var members)) members.Remove(session);
-            session.ChatGroups.Remove(group);
+            session.Social.ChatGroups.Remove(group);
         }
     }
 
@@ -553,14 +553,14 @@ public sealed partial class ChatService
         lock (_sync)
         {
             var key = HistoryKey(line.ReceiveId, to);
-            if (!to.ChatDelivered.TryGetValue(key, out long last) || id > last) to.ChatDelivered[key] = id;
+            if (!to.Social.ChatDelivered.TryGetValue(key, out long last) || id > last) to.Social.ChatDelivered[key] = id;
         }
     }
 
     /// <summary>Caller holds <see cref="_sync"/>.</summary>
     private static bool Delivered(GameSession to, TextChatMessage line) =>
         long.TryParse(line.MessageId, out long id)
-        && to.ChatDelivered.TryGetValue(HistoryKey(line.ReceiveId, to), out long last) && id <= last;
+        && to.Social.ChatDelivered.TryGetValue(HistoryKey(line.ReceiveId, to), out long last) && id <= last;
 
     private Task DownAsync(GameSession session, Cmd cmd, IMessage body) => DownRawAsync(session, (uint)cmd, 0, body.ToByteArray());
 

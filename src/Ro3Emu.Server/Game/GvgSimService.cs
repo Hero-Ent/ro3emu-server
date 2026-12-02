@@ -431,7 +431,7 @@ public sealed class GvgSimService
     /// </summary>
     private GameSession? Live(GameSession s) =>
         s.Role != null ? s
-        : _gmRoles.TryGetValue(s, out long role) ? _sessions.All().FirstOrDefault(x => x.Role?.Id == role) : null;
+        : _gmRoles.TryGetValue(s, out long role) ? _sessions.ByRole(role) : null;
 
     /// <summary>
     /// A GM line as the GM typed it (its own admission: "!siege" runs as the siege's event owner), awaited. A GM who is

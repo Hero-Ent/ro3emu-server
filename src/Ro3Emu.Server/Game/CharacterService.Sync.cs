@@ -67,7 +67,7 @@ public sealed partial class CharacterService
     /// handler creates (LC_DAL_Item._processStoragePack); the change handler returns while it does not exist. So when
     /// the first card goes into a socket and the client was sent no storagePack, 5009 goes out whole again.
     /// </summary>
-    private async Task SyncItemsAsync(GameSession session, Func<bool>? stillOwner = null)
+    internal async Task SyncItemsAsync(GameSession session, Func<bool>? stillOwner = null)
     {
         var now = BuildItems(session);
         // Rebuild after dropping the old snapshot: retained empty packs have no sortedIndex in a full
@@ -77,7 +77,7 @@ public sealed partial class CharacterService
         if (stillOwner?.Invoke() == false) return;
         if (PruneEquipmentPlans(session))
         {
-            roles.SaveEquipPlans(session.Role!.Id, session.EquipmentPlans.ToByteArray());
+            roles.SaveEquipPlans(session.Role!.Id, session.Profile.EquipmentPlans.ToByteArray());
             await SyncEquipmentAsync(session);
         }
     }
@@ -88,7 +88,7 @@ public sealed partial class CharacterService
     /// builds each pack's grid from the full sync only, so gear sent into a pack missing at login (a new character's
     /// first unequipped gear: the starter weapon and shirt are worn, so pack 2 is absent) is stored but never shown.
     /// </summary>
-    private static bool ResendItemsWholeIfNeeded(GameSession session, DBItemsInfo now)
+    internal static bool ResendItemsWholeIfNeeded(GameSession session, DBItemsInfo now)
     {
         if (session.Synced.GetValueOrDefault(ItemsSync) is DBItemsInfo sent
             && (now.StoragePack != null && sent.StoragePack == null || now.PackInfo.Keys.Any(k => !sent.PackInfo.ContainsKey(k))))
@@ -100,7 +100,7 @@ public sealed partial class CharacterService
     }
 
     /// <summary>5066: PlayerBasicInfo (id and career are mandatory); exp is the progress inside the level.</summary>
-    private static RoleBaseInfo BuildBaseInfo(GameSession session)
+    internal static RoleBaseInfo BuildBaseInfo(GameSession session)
     {
         var p = session.Progress!;
         var role = session.Role!;
@@ -116,7 +116,7 @@ public sealed partial class CharacterService
     private BaseAttrInfo BuildAttr(GameSession session)
     {
         var p = session.Progress!;
-        var info = session.StatPlans.Info.Clone();
+        var info = session.Profile.StatPlans.Info.Clone();
         info.AllAttrPoints = TotalPoints(p);
         RefreshPlanBudgets(info, p);
         info.AllPlanBaseProperty.TryGetValue(info.CurPlanIndex, out var saved);
@@ -129,12 +129,12 @@ public sealed partial class CharacterService
     /// 5009: bag packs and currencies. A pack the client has stays present (empty) when its last item goes: a full
     /// pack without items decodes to nil and the bag code crashes on it.
     /// </summary>
-    private DBItemsInfo BuildItems(GameSession session)
+    internal DBItemsInfo BuildItems(GameSession session)
     {
         var p = session.Progress!;
-        var info = new DBItemsInfo { AutoDecomposeSetting = session.AutoDecompose.Clone() };
-        var preferences = session.BagState.Info;
-        NormalizeShortcutBar(preferences.ShortcutBarInfos);
+        var info = new DBItemsInfo { AutoDecomposeSetting = session.Profile.AutoDecompose.Clone() };
+        var preferences = session.Profile.BagState.Info;
+        NormalizeShortcutBar(preferences.ShortcutBarInfos); // Hero Saga: 9-slot hotbar
         foreach (var slot in preferences.ShortcutBarInfos)
         {
             if (slot.ItemGuid != 0 && !session.Items.Any(i => i.Guid == slot.ItemGuid && i.Grid == 0))
@@ -172,16 +172,16 @@ public sealed partial class CharacterService
                 slots.CardSlotInfo[socket] = ItemInfo(card);
             }
         }
-        session.NewItems.IntersectWith(bag.Select(i => i.Guid));
-        foreach (var guid in session.NewItems) info.GuidToNew[guid] = true;
+        session.Profile.NewItems.IntersectWith(bag.Select(i => i.Guid));
+        foreach (var guid in session.Profile.NewItems) info.GuidToNew[guid] = true;
         return info;
     }
 
     /// <summary>5007: equipped instances, the plan grid, refine levels of grids 1..7.</summary>
-    private DBEquipInfo BuildEquip(GameSession session)
+    internal DBEquipInfo BuildEquip(GameSession session)
     {
-        var info = session.EquipmentPlans.Clone();
-        var levels = session.EquipLevels;
+        var info = session.Profile.EquipmentPlans.Clone();
+        var levels = session.Profile.EquipLevels;
         for (int grid = 1; grid <= EquipInfoSlots; grid++)
         {
             info.ItemsRefine[grid] = levels.Refine.GetValueOrDefault(grid);
@@ -193,12 +193,12 @@ public sealed partial class CharacterService
         return info;
     }
 
-    private static long NextVersion(GameSession session, uint msgId)
+    internal static long NextVersion(GameSession session, uint msgId)
     {
-        lock (session.SyncVersions)
+        lock (session.Profile.SyncVersions)
         {
-            long v = session.SyncVersions.GetValueOrDefault(msgId) + 1;
-            session.SyncVersions[msgId] = v;
+            long v = session.Profile.SyncVersions.GetValueOrDefault(msgId) + 1;
+            session.Profile.SyncVersions[msgId] = v;
             return v;
         }
     }
@@ -210,7 +210,7 @@ public sealed partial class CharacterService
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested || stillOwner?.Invoke() == false) { return null; }
     }
 
-    private static async Task<IDisposable> LockAsync(GameSession session, IReadOnlyList<Ownership.ReservationKey>? additionalKeys = null,
+    internal static async Task<IDisposable> LockAsync(GameSession session, IReadOnlyList<Ownership.ReservationKey>? additionalKeys = null,
         CancellationToken cancellation = default)
     {
         if (session.Progress == null) throw new InvalidOperationException("not in game");
@@ -239,7 +239,7 @@ public sealed partial class CharacterService
         return new Releaser(session.StateLock, scope);
     }
 
-    private sealed class Releaser(SemaphoreSlim gate, IDisposable? scope = null) : IDisposable
+    internal sealed class Releaser(SemaphoreSlim gate, IDisposable? scope = null) : IDisposable
     {
         public void Dispose() { gate.Release(); scope?.Dispose(); }
     }

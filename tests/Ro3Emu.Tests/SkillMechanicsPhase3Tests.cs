@@ -49,8 +49,8 @@ public sealed partial class SkillCombatTests
         foreach (var row in data.Table("SkillConfig").Values)
         {
             long group = Ro3Emu.Server.Data.GameData.Int(row, "_iSkillID");
-            if (group == 16304) { Assert.True(CombatService.IsSpin(row)); Assert.True(CombatService.SpinTicks(row) > 0); }
-            if (group == 16307) Assert.True(CombatService.IsLeapSlam(row));
+            if (group == 16304) { Assert.True(SkillCastingService.IsSpin(row)); Assert.True(SkillCastingService.SpinTicks(row) > 0); }
+            if (group == 16307) Assert.True(SkillCastingService.IsLeapSlam(row));
         }
     }
 
@@ -73,7 +73,7 @@ public sealed partial class SkillCombatTests
         await Loop.InvokeAsync(async () =>
         {
             await Buffs.SetPileCountAsync(s, 1631301, 15000, s.Role!.Id, 14);
-            s.SkillCds.Clear(); s.SkillModeCds.Clear();
+            s.Combat.SkillCds.Clear(); s.Combat.SkillModeCds.Clear();
         });
         await Task.Delay(2500); // the first cast's action time (a press before it ends would be held)
         await alice.SendGameAsync(CombatService.UseSkill, new CastSkillReq { SkillId = 1631301, TargetId = target.Uid });

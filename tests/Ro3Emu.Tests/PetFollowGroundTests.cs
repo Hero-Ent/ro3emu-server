@@ -48,7 +48,7 @@ public sealed class PetFollowGroundTests
             Role = new Role(11, "acc", 1, "Owner", 1, 1000, 1, 0, 0, 0, 10111, x, y, z, 0),
             SceneEntry = 10111,
             Position = new Vec3 { X = x, Y = y, Z = z },
-            PreviousPosition = new Vec3 { X = x, Y = y, Z = z },
+            WorldState = new WorldSessionState { PreviousPosition = new Vec3 { X = x, Y = y, Z = z } },
         };
     }
 

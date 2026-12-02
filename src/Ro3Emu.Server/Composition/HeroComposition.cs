@@ -22,7 +22,7 @@ internal static class HeroComposition
         gm.Register("step", "<n> (test aid: the scripted scene you are in goes to its step n)", async (s, a) =>
         {
             if (a.Length != 1 || !int.TryParse(a[0], out int step)) throw new ArgumentException("<n>");
-            await GmCommands.ReplyAsync(s, await dungeons.JumpToStepAsync(s, step));
+            await GmCommands.ReplyAsync(s, await dungeons.Scripted.JumpToStepAsync(s, step));
         });
 
         // "!enviar Fulano 3 500" gives another character an item (3 = cash, 1 = Zeny) as a system mail attachment, so it

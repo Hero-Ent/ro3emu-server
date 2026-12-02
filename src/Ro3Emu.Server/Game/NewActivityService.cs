@@ -14,11 +14,21 @@ namespace Ro3Emu.Server.Game;
 /// existing award transaction, including source state, costs, bound items and virtual EXP. ActivityGate
 /// serializes source requests; CharacterService owns inventory locking. Cash-shop orders: NewActivityService.Purchases.
 /// </summary>
-public sealed partial class NewActivityService
+public sealed partial class NewActivityService : Messaging.INpcInteractionHandler
 {
+    int Messaging.INpcInteractionHandler.Order => 100;
+    async Task<bool> Messaging.INpcInteractionHandler.TryInteractAsync(GameSession session, NpcInteractionReq request)
+    {
+        if (await TryConchAsync(session, request)) return true;
+        await InterruptConchAsync(session);
+        return false;
+    }
     public const uint ActivitySync = 5013, WorldExplorationSync = 5042, MonthCardSync = 5054;
     public const uint GetList = 82951, GetReward = 82975, Common = 82976, Notify = 82977;
     public const uint LevelAward = 83200, FunctionPreviewAward = 83201;
+    public const uint PreSubmit = 82960, PreGetData = 82961, PreReceive = 82962, FragmentAsk = 82963,
+        FragmentSend = 82964, FragmentCraft = 82965, FragmentProgress = 82966, FragmentAskFinished = 82967,
+        WorldFill = 83450;
 
     /// <summary>Territory owns type-22 war state; this service retains the complete 5013 catalogue and calendar.</summary>
     public Func<GameSession, PlayerActivityTerritoryWar>? TerritoryWarState { get; set; }
@@ -28,11 +38,7 @@ public sealed partial class NewActivityService
     private readonly CharacterService _character;
     private readonly FunctionService _functions;
     private readonly RoleStore _roles;
-    private readonly AccountStore _accounts;
-    private readonly ItemStore _items;
-    private readonly MailService _mail;
     private readonly SeasonService _seasons;
-    private readonly TimeProvider _clock;
     private readonly ActivityClock _activityClock;
     private readonly AwardService _awards;
     private readonly TaskService _tasks;
@@ -41,63 +47,111 @@ public sealed partial class NewActivityService
     private readonly Deadlines _deadlines;
     private readonly LifeJobService _life;
     internal ExplorationNoteDrops NoteDrops { get; }
-    private readonly SceneService _scene;
-    private readonly Maps.WorldData _worldData;
-    private readonly InstanceService _instances;
-    private readonly DungeonService _dungeons;
     private readonly PronteraDefenseService _defense;
-    private readonly TeamService _teams;
-    private readonly bool _freePremiumPass, _passPlay, _freeProducts;
-    private readonly int _freeTopUpsPerDay;
     private readonly ILogger<NewActivityService> _log;
     private readonly HashSet<(GameSession Session, long Attachment)> _queued = [];
-    private long Now => _clock.GetUtcNow().ToUnixTimeSeconds();
+    private TimeProvider _clock => _loop.Time;
+    internal long Now => _clock.GetUtcNow().ToUnixTimeSeconds();
+
+    internal GameData GameData => _data;
+    internal CharacterService Character => _character;
+    internal FunctionService Functions => _functions;
+    internal RoleStore Roles => _roles;
+    internal SeasonService Seasons => _seasons;
+    internal TimeProvider Clock => _clock;
+    internal ActivityClock ActivityClock => _activityClock;
+    internal AwardService Awards => _awards;
+    internal TaskService Tasks => _tasks;
+    internal SessionRegistry Sessions => _sessions;
+    internal GameLoop Loop => _loop;
+    internal Deadlines Deadlines => _deadlines;
+    internal ILogger<NewActivityService> Log => _log;
+
+    internal AdventureActivityService Adventures { get; private set; } = null!;
+    internal ActivityPassService Passes { get; private set; } = null!;
+    internal void BindAdventures(AdventureActivityService adventures) => Adventures = adventures;
+    internal void BindPass(ActivityPassService passes) => Passes = passes;
+
+    // ---- Adventure, conch, battle pass, month card, and purchase facades ----
+
+    public const uint PassPanelMsg = ActivityPassService.PassPanelMsg;
+    public const uint CreateOrder = ActivityPassService.CreateOrder, PayResult = ActivityPassService.PayResult,
+        FirstRechargeAward = ActivityPassService.FirstRechargeAward, FirstRechargeUpdate = ActivityPassService.FirstRechargeUpdate;
+    internal const int PassExpCurrency = ActivityPassService.PassExpCurrency,
+        NovicePassExpCurrency = ActivityPassService.NovicePassExpCurrency,
+        Liveness = ActivityPassService.Liveness;
+    internal const long DailyTaskBase = ActivityPassService.DailyTaskBase, WeeklyTaskBase = ActivityPassService.WeeklyTaskBase;
+    internal static readonly ActivityPassService.PassChallenge[] DailyChallenges = ActivityPassService.DailyChallenges;
+    internal static readonly ActivityPassService.PassChallenge[] WeeklyChallenges = ActivityPassService.WeeklyChallenges;
+    internal static long TaskIdOf(ActivityPassService.PassChallenge c) => ActivityPassService.TaskIdOf(c);
+    internal static IReadOnlyList<ActivityPassService.PassChallenge> DailyFor(long roleId, long day) => ActivityPassService.DailyFor(roleId, day);
+    internal void PassEvent(GameSession session, (ActivityPassService.PassGoal Goal, long Count)[] progress, long kills = 0,
+        long dungeons = 0, long mvps = 0, long quest = 0) =>
+        Passes.PassEvent(session, progress, kills, dungeons, mvps, quest);
+    public Task PassPanelAsync(GameSession session) => Passes.PassPanelAsync(session);
+    public Task CreateOrderAsync(GameSession session, CreateOrderReq req) => Passes.CreateOrderAsync(session, req);
+    public Task PayResultAsync(GameSession session, PayResultReq req) => Passes.PayResultAsync(session, req);
+    public Task FirstRechargeAwardsAsync(GameSession session) => Passes.FirstRechargeAwardsAsync(session);
+
+    public Task PreSubmitAsync(GameSession session, NewActivityPreSubmitItemReq req) => Adventures.PreSubmitAsync(session, req);
+    public Task PreGetDataAsync(GameSession session, NewActivityPreGetDataReq req) => Adventures.PreGetDataAsync(session, req);
+    public Task PreReceiveAsync(GameSession session, NewActivityPreReceiveRewardReq req) => Adventures.PreReceiveAsync(session, req);
+    public Task FragmentAskAsync(GameSession session, NewActivityFragmentGatherAskReq req) => Adventures.FragmentAskAsync(session, req);
+    public Task FragmentAskFinishedAsync(GameSession session, NewActivityFragmentGatherAskFinishedReq req) => Adventures.FragmentAskFinishedAsync(session, req);
+    public Task FragmentCraftAsync(GameSession session, NewActivityFragmentGatherCraftReq req) => Adventures.FragmentCraftAsync(session, req);
+    public Task FragmentProgressAsync(GameSession session, NewActivityFragmentGatherProgressReq req) => Adventures.FragmentProgressAsync(session, req);
+    public Task FragmentSendAsync(GameSession session, NewActivityFragmentGatherSendReq req) => Adventures.FragmentSendAsync(session, req);
+    public Task WorldFillAsync(GameSession session, WorldExplorationFillPhaseNodeReq req) => Adventures.WorldFillAsync(session, req);
+    internal long? TreasureOutcomeForTest { get => Adventures.TreasureOutcomeForTest; set => Adventures.TreasureOutcomeForTest = value; }
+    internal static long ConchUid(long map, int point) => AdventureActivityService.ConchUid(map, point);
+    internal Task<bool> TryConchAsync(GameSession session, NpcInteractionReq req) => Adventures.TryConchAsync(session, req);
+    internal Task ConchMovedAsync(GameSession session) => Adventures.ConchMovedAsync(session);
+    internal Task InterruptConchAsync(GameSession session) => Adventures.InterruptConchAsync(session);
+    internal static bool RecordConch(DBWorldExploration state, long map, int point) => AdventureActivityService.RecordConch(state, map, point);
+    internal IEnumerable<Maps.SpawnPoint> ConchPlacements(Maps.MapWorld world) => Adventures.ConchPlacements(world);
+    internal static bool MorrocQuotaReached(DBWorldExplorationNpcCollectCount collected, long limit) =>
+        AdventureActivityService.MorrocQuotaReached(collected, limit);
+
+    private const int ExplorationActivity = AdventureActivityService.ExplorationActivity;
+    private const int WorldExplorationType = AdventureActivityService.WorldExplorationType;
+    private void InitializeAdventure(GameSession session, JsonElement row, PlayerActivityInfo info) => Adventures.InitializeAdventure(session, row, info);
+    private Task<bool> HandleAdventureCommonAsync(GameSession session, CommonActivityReq req, CommonActivityRes res) =>
+        Adventures.HandleAdventureCommonAsync(session, req, res);
+    private bool UpdateChapterProgress(GameSession session, DBWorldExplorationPhase phase) => Adventures.UpdateChapterProgress(session, phase);
+    private bool WorldPhaseWindow(GameSession session, JsonElement row, out long start, out long end) =>
+        Adventures.WorldPhaseWindow(session, row, out start, out end);
+    private Task<int> ClaimAdventureAsync(GameSession session, NewActivityGetRewardCommonReq req) => Adventures.ClaimAdventureAsync(session, req);
+    private Task SettleEveExpiredAsync(GameSession session, DeadlineLease? scheduled = null) => Adventures.SettleEveExpiredAsync(session, scheduled);
+    private Task SyncTreasureAsync(GameSession session, DeadlineLease lease) => Adventures.SyncTreasureAsync(session, lease);
+    private Task SyncConchesAsync(GameSession session) => Adventures.SyncConchesAsync(session);
+    private bool PassTurnReached(GameSession session, long activityId, DBNewActivityInfo? state) => Passes.PassTurnReached(session, activityId, state);
+    private void InitializePass(GameSession session, JsonElement row, PlayerActivityInfo info) => Passes.InitializePass(session, row, info);
+    private Task<bool> HandlePassCommonAsync(GameSession session, CommonActivityReq req, CommonActivityRes res) =>
+        Passes.HandlePassCommonAsync(session, req, res);
+    private Task ReconcilePassAsync(GameSession session) => Passes.ReconcilePassAsync(session);
+    private void InitializeMonthCard(GameSession session, JsonElement row, PlayerActivityInfo info) => Passes.InitializeMonthCard(session, row, info);
+    private Task<bool> HandleMonthCardCommonAsync(GameSession session, CommonActivityReq req, CommonActivityRes res) =>
+        Passes.HandleMonthCardCommonAsync(session, req, res);
+    private Task ReconcileMonthCardAsync(GameSession session) => Passes.ReconcileMonthCardAsync(session);
+    private long StartOfLocalDay(long dayNumber) => Passes.StartOfLocalDay(dayNumber);
 
     public NewActivityService(GameData data, CharacterService character, FunctionService functions, RoleStore roles,
-        AccountStore accounts, ItemStore items, MailService mail, SeasonService seasons, TimeProvider clock, ActivityClock activityClock,
-        AwardService awards, TaskService tasks, SessionRegistry sessions, GameLoop loop, SceneService scene, Maps.WorldData worldData,
-        InstanceService instances, DungeonService dungeons, PronteraDefenseService defense, CombatService combat,
-        Deadlines deadlines, TeamService teams, MvpService mvps, ChatService chat, Microsoft.Extensions.Options.IOptions<ServerOptions> options,
-        LifeJobService life, RewardService rewards, ILogger<NewActivityService> log)
+        SeasonService seasons, ActivityClock activityClock, AwardService awards, TaskService tasks,
+        SessionRegistry sessions, GameLoop loop, PronteraDefenseService defense, Deadlines deadlines,
+        LifeJobService life, ILogger<NewActivityService> log)
     {
         this._data = data; this._character = character; this._functions = functions; this._roles = roles;
-        this._accounts = accounts; this._items = items; this._mail = mail; this._seasons = seasons; this._clock = clock;
-        this._activityClock = activityClock; this._awards = awards; this._tasks = tasks; this._sessions = sessions;
-        this._loop = loop; this._scene = scene; this._instances = instances; this._defense = defense; this._log = log;
-        this._deadlines = deadlines;
-        this._worldData = worldData;
-        _life = life;
-        NoteDrops = new(data, seasons, clock, s => ActivityError(s, ExplorationActivity, WorldExplorationType) == 0);
+        this._seasons = seasons; this._activityClock = activityClock; this._awards = awards; this._tasks = tasks;
+        this._sessions = sessions; this._loop = loop; this._defense = defense; this._deadlines = deadlines;
+        this._life = life; this._log = log;
+        NoteDrops = new(data, seasons, _clock, s => ActivityError(s, ExplorationActivity, WorldExplorationType) == 0);
         life.ExplorationNotes = NoteDrops;
         life.ProjectedRestrictions.Subscribe(NoteDrops.Remaining);
-        rewards.ExplorationNotes = NoteDrops;
-        rewards.SyncExplorationRestriction = life.SyncRestrictionsAsync;
-        this._dungeons = dungeons;
-        this._teams = teams;
-        _freePremiumPass = options.Value.Pass.FreePremium;
-        _passPlay = options.Value.Pass.Play;
-        _freeProducts = options.Value.Shop.FreeProducts;
-        _freeTopUpsPerDay = options.Value.Shop.FreeTopUpsPerDay;
-        if (_passPlay) InitializePassPlay(combat, dungeons, mvps, tasks, chat);
-        dungeons.JourneyWon = JourneyDungeonWonAsync;
-        dungeons.CanStageJourneyVictory = session => ActivityError(session, 112, 15) == 0;
-        InitializeAdventureServices(accounts, items);
-        character.StartTreasureMap = StartTreasureMapAsync;
-        combat.Killed.Subscribe(OnTreasureMonsterKilledAsync);
-        combat.EventDamageRecorded.Subscribe(OnTreasureMonsterDamagedAsync);
-        scene.TreasureComplete = CompleteTreasureHuntAsync;
-        scene.Loaded.Subscribe(OnTreasureSceneLoadedAsync);
-        combat.PlayerDied.Subscribe(InterruptConchAsync);
-        scene.AfterTeleport = ConchMovedAsync;
-        scene.Loaded.Subscribe(ReloadConchesAsync);
-        scene.Resync.Subscribe(ReloadConchesAsync);
-        scene.Leaving.Subscribe(LeaveConchesAsync);
         character.StateChanged.Subscribe(QueueRefresh);
         character.ProgressHandlers.Subscribe(s => { QueueRefresh(s); return Task.CompletedTask; });
         defense.Changed = s => { InvalidateProjection(s); return Task.CompletedTask; };
         seasons.ScheduleChanged.Subscribe(InvalidateAllSchedules);
         tasks.OpenActivityTaskGroups = OpenTaskGroups;
-        tasks.QuestDelivered.Subscribe(OnExplorationQuestDelivered);
     }
 
     /// <summary>TimeLimitConfig 18 "refreshTaskDaily" (_iTimeLimitId 1013): a _kTaskRenew group renewed every game day.</summary>
@@ -108,7 +162,7 @@ public sealed partial class NewActivityService
     private IReadOnlyDictionary<(int Type, int Son), bool> OpenTaskGroups(GameSession session)
     {
         var groups = new Dictionary<(int Type, int Son), bool>();
-        if (!session.ActivitiesReady) return groups;
+        if (!session.Activities.ActivitiesReady) return groups;
         foreach (var row in Definitions)
         {
             if (!row.TryGetProperty("_kTaskRenew", out var renew) || renew.ValueKind != JsonValueKind.Array || renew.GetArrayLength() == 0
@@ -122,7 +176,7 @@ public sealed partial class NewActivityService
     }
 
     private IEnumerable<JsonElement> Definitions => _data.Table("NewActivityConfig").Values;
-    private int Playbook(GameSession session) => (int)(session.SeasonState?.PlayBookId ?? _seasons.PlayBook);
+    internal int Playbook(GameSession session) => (int)(session.SeasonState?.PlayBookId ?? _seasons.PlayBook);
     private static bool InBook(JsonElement row, int book) => row.TryGetProperty("_kMultiverseArray", out var ids)
         && ids.ValueKind == JsonValueKind.Array && ids.EnumerateArray().Any(i => GameData.Number(i) is 0 || GameData.Number(i) == book);
 
@@ -184,16 +238,16 @@ public sealed partial class NewActivityService
         try
         {
             if (!_deadlines.IsCurrent(session, lease)) return;
-            session.NewActivities = loaded;
+            session.Activities.NewActivities = loaded;
             var runtime = _roles.LoadActivityRuntime(session.Role.Id);
-            session.ActivityRuntime = runtime == null ? new() : JsonSerializer.Deserialize<ActivityRuntimeState>(runtime) ?? new();
+            session.Activities.ActivityRuntime = runtime == null ? new() : JsonSerializer.Deserialize<ActivityRuntimeState>(runtime) ?? new();
             await SyncServerDayAsync(session);
             if (!_deadlines.IsCurrent(session, lease)) return;
             await SettleEveExpiredAsync(session, lease);
             if (!_deadlines.IsCurrent(session, lease)) return;
-            var nextCalendar = session.NewActivities.Clone();
+            var nextCalendar = session.Activities.NewActivities.Clone();
             RefreshCalendar(session, nextCalendar);
-            await SaveCalendarAsync(session, nextCalendar, saved == null ? null : session.NewActivities.ToByteArray(),
+            await SaveCalendarAsync(session, nextCalendar, saved == null ? null : session.Activities.NewActivities.ToByteArray(),
                 initializeRuntime: runtime == null);
             await ReconcilePassAsync(session);
             if (!_deadlines.IsCurrent(session, lease)) return;
@@ -201,7 +255,7 @@ public sealed partial class NewActivityService
             if (!_deadlines.IsCurrent(session, lease)) return;
             await SyncAsync(session);
             if (!_deadlines.IsCurrent(session, lease)) return;
-            session.ActivitiesReady = true;
+            session.Activities.ActivitiesReady = true;
             await SyncConchesAsync(session);
             await _life.SyncRestrictionsAsync(session);
             _tasks.OnStateChanged(session); // the open activities' quests (TaskService.ActivityTasks.cs)
@@ -212,7 +266,7 @@ public sealed partial class NewActivityService
     }
 
     /// <summary>Recompute schedule/gates and distinct login days on the server's advancing clock.</summary>
-    private void RefreshCalendar(GameSession session, DBNewActivityInfo state)
+    internal void RefreshCalendar(GameSession session, DBNewActivityInfo state)
     {
         int book = Playbook(session);
         long now = Now;
@@ -263,26 +317,26 @@ public sealed partial class NewActivityService
         }
     }
 
-    private int ActivityError(GameSession session, long activityId, int expectedType = 0, bool allowInitializing = false)
+    internal int ActivityError(GameSession session, long activityId, int expectedType = 0, bool allowInitializing = false)
     {
-        if (!allowInitializing && !session.ActivitiesReady || session.Role == null || session.Progress == null || session.NewActivities == null)
+        if (!allowInitializing && !session.Activities.ActivitiesReady || session.Role == null || session.Progress == null || session.Activities.NewActivities == null)
             return ErrorCodes.FeatureUnavailable;
         if (_data.Row("NewActivityConfig", activityId) is not { } row || expectedType != 0 && GameData.Int(row, "_iActivityType") != expectedType) return ErrorCodes.Parameter;
         if (!Applies(session, row)) return ErrorCodes.ActivityClosed;
         if (!Gate(session, row)) return ErrorCodes.FunctionLocked;
         if (!_activityClock.ResolveActivity(row, Now, session.Role.CreateTime, Playbook(session)).Contains(Now)) return ErrorCodes.ActivityPeriod;
-        return session.NewActivities.ActivityInfo.ContainsKey(activityId) ? 0 : ErrorCodes.ActivityClosed;
+        return session.Activities.NewActivities.ActivityInfo.ContainsKey(activityId) ? 0 : ErrorCodes.ActivityClosed;
     }
 
     public async Task ListAsync(GameSession session)
     {
         await ReconcileAsync(session);
         var response = new GetActivityListResp();
-        if (!session.ActivitiesReady || session.NewActivities == null) response.Result = ErrorCodes.FeatureUnavailable;
+        if (!session.Activities.ActivitiesReady || session.Activities.NewActivities == null) response.Result = ErrorCodes.FeatureUnavailable;
         else foreach (var row in Definitions.Where(r => Applies(session, r)))
         {
             long id = GameData.Int(row, "_iID");
-            if (session.NewActivities.ActivityInfo.TryGetValue(id, out var info))
+            if (session.Activities.NewActivities.ActivityInfo.TryGetValue(id, out var info))
                 response.ActivityList.Add(new NewActivityBaseInfo { Id = id, BeginTime = info.CycleStartTime, EndTime = info.CycleEndTime });
         }
         await session.SendGameAsync(GetList, response);
@@ -297,7 +351,7 @@ public sealed partial class NewActivityService
             return;
         }
         var lease = _deadlines.Capture(session);
-        bool social = session.ActivitiesReady && session.Owner != null && session.Attachment != null
+        bool social = session.Activities.ActivitiesReady && session.Owner != null && session.Attachment != null
             && (req.FragmentGatherSend != null || req.FragmentGatherAskFinished != null
                 || req.BattlePassGift != null);
         LegacyOwnerScope? socialScope = social
@@ -315,7 +369,7 @@ public sealed partial class NewActivityService
         try
         {
             if (!_deadlines.IsCurrent(session, lease)) return;
-            if (session.ActivitiesReady && session.NewActivities != null)
+            if (session.Activities.ActivitiesReady && session.Activities.NewActivities != null)
             {
                 await SettleEveExpiredAsync(session, lease);
                 if (!_deadlines.IsCurrent(session, lease)) return;
@@ -345,7 +399,7 @@ public sealed partial class NewActivityService
                     && !await HandleAdventureCommonAsync(session, req, response)) response.Result = ErrorCodes.Parameter;
             }
             if (!_deadlines.IsCurrent(session, lease)) return;
-            if (session.ActivitiesReady) await SyncAsync(session);
+            if (session.Activities.ActivitiesReady) await SyncAsync(session);
             if (!_deadlines.IsCurrent(session, lease)) return;
             await session.SendGameAsync(Common, response);
         }
@@ -375,7 +429,7 @@ public sealed partial class NewActivityService
         try
         {
             if (!_deadlines.IsCurrent(session, lease)) return;
-            if (session.ActivitiesReady && session.NewActivities != null)
+            if (session.Activities.ActivitiesReady && session.Activities.NewActivities != null)
             {
                 await SettleEveExpiredAsync(session, lease);
                 if (!_deadlines.IsCurrent(session, lease)) return;
@@ -384,7 +438,7 @@ public sealed partial class NewActivityService
             int result = ActivityError(session, req.ActivityID);
             if (result == 0) result = await ClaimCoreAsync(session, req);
             if (!_deadlines.IsCurrent(session, lease)) return;
-            if (session.ActivitiesReady) await SyncAsync(session);
+            if (session.Activities.ActivitiesReady) await SyncAsync(session);
             if (!_deadlines.IsCurrent(session, lease)) return;
             await session.SendGameAsync(GetReward, new NewActivityGetRewardCommonResp { Result = result });
         }
@@ -393,12 +447,12 @@ public sealed partial class NewActivityService
 
     private async Task<int> ClaimCoreAsync(GameSession session, NewActivityGetRewardCommonReq req)
     {
-        if (session.NewActivities!.ActivityInfo[req.ActivityID].ActivityParam.SevenDay is not { } seven)
+        if (session.Activities.NewActivities!.ActivityInfo[req.ActivityID].ActivityParam.SevenDay is not { } seven)
             return await ClaimAdventureAsync(session, req);
         if (_data.Row("SevenDaySignUpConfig", req.Index) is not { } row) return ErrorCodes.ActivityReward;
         if (seven.RewardStatus.GetValueOrDefault(req.Index)) return ErrorCodes.RewardClaimed;
         if (seven.LoginDays < GameData.Int(row, "_iRewardDate")) return ErrorCodes.TaskRequirements;
-        var next = session.NewActivities.Clone();
+        var next = session.Activities.NewActivities.Clone();
         next.ActivityInfo[req.ActivityID].ActivityParam.SevenDay.RewardStatus[req.Index] = true;
         next.ActivityTypeState[8].ActivityState[req.ActivityID].SelfData.SevenDay = next.ActivityInfo[req.ActivityID].ActivityParam.SevenDay.Clone();
         return await CommitAsync(session, next, [GameData.Int(row, "_iRewardID")],
@@ -410,24 +464,25 @@ public sealed partial class NewActivityService
         int error = ActivityError(session, activityId, preview ? 4 : 3);
         if (error != 0) return error;
         if (_data.Row(preview ? "FunctionPreviewConfig" : "LevelAwardConfig", rewardId) is not { } row) return ErrorCodes.ActivityReward;
-        var param = session.NewActivities!.ActivityInfo[activityId].ActivityParam;
+        var param = session.Activities.NewActivities!.ActivityInfo[activityId].ActivityParam;
         var claims = preview ? param.FunctionPreview : param.LevelAward;
         if (claims.AwardData.ContainsKey(rewardId)) return ErrorCodes.RewardClaimed;
         bool eligible = preview ? GameData.Int(row, "_iFunction") is var f and > 0
             ? _functions.IsOpen(session, f) : session.Progress!.Level >= GameData.Int(row, "_iLv")
             : session.Progress!.Level >= GameData.Int(row, "_iLevel");
         if (!eligible) return ErrorCodes.TaskRequirements;
-        var next = session.NewActivities.Clone();
+        var next = session.Activities.NewActivities.Clone();
         var awardData = preview ? next.ActivityInfo[activityId].ActivityParam.FunctionPreview : next.ActivityInfo[activityId].ActivityParam.LevelAward;
         awardData.AwardData[rewardId] = Now; // existence is the client claim test; timestamp value is inferred
         return await CommitAsync(session, next, [GameData.Int(row, "_iAwardID")],
             source: $"simple/{activityId}/{next.ActivityInfo[activityId].CycleStartTime}/{rewardId}");
     }
 
-    private static ActivityRuntimeState CloneRuntime(GameSession session) => JsonSerializer.Deserialize<ActivityRuntimeState>(JsonSerializer.SerializeToUtf8Bytes(session.ActivityRuntime))!;
+    internal static ActivityRuntimeState CloneRuntime(GameSession session) =>
+        JsonSerializer.Deserialize<ActivityRuntimeState>(JsonSerializer.SerializeToUtf8Bytes(session.Activities.ActivityRuntime))!;
 
     /// <summary>One source settlement, with source markers committed before any observable success or reward packet.</summary>
-    private async Task<int> CommitAsync(GameSession session, DBNewActivityInfo next, IEnumerable<long>? awardIds = null,
+    internal async Task<int> CommitAsync(GameSession session, DBNewActivityInfo next, IEnumerable<long>? awardIds = null,
         IReadOnlyList<(int Entry, int Count)>? costs = null, IEnumerable<AwardGrant>? extra = null,
         ActivityRuntimeState? runtime = null,
         Action<Ro3Emu.Server.Accounts.Persistence.RoleItemPlanBuilder>? persist = null, bool stateLockHeld = false,
@@ -458,7 +513,7 @@ public sealed partial class NewActivityService
                     Exp = grants.Where(g => g.Entry is 100 or 101).Select(g => new { g.Entry, g.Count }).ToArray()
                 });
             }
-            byte[] infoBytes = next.ToByteArray(), runtimeBytes = JsonSerializer.SerializeToUtf8Bytes(runtime ?? session.ActivityRuntime);
+            byte[] infoBytes = next.ToByteArray(), runtimeBytes = JsonSerializer.SerializeToUtf8Bytes(runtime ?? session.Activities.ActivityRuntime);
             var journeyEconomy = journeySource == null ? null : new CharacterService.OwnedAwardSource(
                 "cd13e/journey-victory", journeySource,
                 new { Source = journeySource, State = Convert.ToBase64String(infoBytes), Grants = grants });
@@ -478,8 +533,8 @@ public sealed partial class NewActivityService
                         new { Source = source, Activity = Convert.ToBase64String(infoBytes), Runtime = Convert.ToBase64String(runtimeBytes) }));
             }, stateLockHeld: stateLockHeld, committed: () =>
             {
-                session.NewActivities = next;
-                if (runtime != null) session.ActivityRuntime = runtime;
+                session.Activities.NewActivities = next;
+                if (runtime != null) session.Activities.ActivityRuntime = runtime;
                 committed?.Invoke();
             }, ownedAward: journeyEconomy);
             if (!_deadlines.IsCurrent(session, lease) || session.Role?.Id != roleId)
@@ -513,25 +568,25 @@ public sealed partial class NewActivityService
         var tx = _roles.NewTransaction();
         if (changed) tx.RoleBlob(session.Role!.Id, "new_activities", info);
         if (initializeRuntime) tx.RoleBlob(session.Role!.Id, "activity_runtime",
-            JsonSerializer.SerializeToUtf8Bytes(session.ActivityRuntime));
-        await _roles.CommitAsync(tx, "activity/calendar", _ => session.NewActivities = next);
-        if (chapterChanged && session.ActivitiesReady) _tasks.OnStateChanged(session);
+            JsonSerializer.SerializeToUtf8Bytes(session.Activities.ActivityRuntime));
+        await _roles.CommitAsync(tx, "activity/calendar", _ => session.Activities.NewActivities = next);
+        if (chapterChanged && session.Activities.ActivitiesReady) _tasks.OnStateChanged(session);
     }
 
     private async Task RefreshCalendarAndSaveAsync(GameSession session)
     {
-        byte[] before = session.NewActivities!.ToByteArray();
-        var next = session.NewActivities!.Clone();
+        byte[] before = session.Activities.NewActivities!.ToByteArray();
+        var next = session.Activities.NewActivities!.Clone();
         RefreshCalendar(session, next);
         await SaveCalendarAsync(session, next, before);
     }
 
-    private async Task SyncAsync(GameSession session)
+    internal async Task SyncAsync(GameSession session)
     {
-        if (session.NewActivities == null) return;
+        if (session.Activities.NewActivities == null) return;
         var lease = _deadlines.Capture(session);
         if (!_deadlines.IsCurrent(session, lease)) return;
-        var state = session.NewActivities.Clone();
+        var state = session.Activities.NewActivities.Clone();
         if (state.ActivityInfo.TryGetValue(118, out var info)) info.ActivityParam.PronteraDefense = _defense.BuildPlayerState(session);
         foreach (var id in state.ActivityInfo.Keys.ToArray())
             if (_data.Row("NewActivityConfig", id) is not { } row || !Applies(session, row)) state.ActivityInfo.Remove(id);
@@ -553,7 +608,7 @@ public sealed partial class NewActivityService
         if (!_deadlines.IsCurrent(session, lease)) return;
         await SyncTreasureAsync(session, lease);
         if (!_deadlines.IsCurrent(session, lease)) return;
-        if (session.ActivitiesReady)
+        if (session.Activities.ActivitiesReady)
         {
             await SyncConchesAsync(session);
             if (exploration != null) await _life.SyncRestrictionsAsync(session);
@@ -567,14 +622,14 @@ public sealed partial class NewActivityService
     private async Task ReconcileAsync(GameSession session, DeadlineLease? scheduled)
     {
         if (!_loop.IsOnLoop) { await _loop.InvokeAsync(() => ReconcileAsync(session, scheduled)); return; }
-        if (!session.ActivitiesReady || session.Role == null || session.NewActivities == null) return;
+        if (!session.Activities.ActivitiesReady || session.Role == null || session.Activities.NewActivities == null) return;
         var lease = scheduled ?? _deadlines.Capture(session);
         var ownerScope = _loop.Owners != null
             ? await EnterLocalWithGateAsync(session, "activity reconciliation") : null;
         if (ownerScope == null) await session.ActivityGate.WaitAsync();
         try
         {
-            if (!session.ActivitiesReady || session.Role == null || session.NewActivities == null
+            if (!session.Activities.ActivitiesReady || session.Role == null || session.Activities.NewActivities == null
                 || !_deadlines.IsCurrent(session, lease)) return;
             await SyncServerDayAsync(session);
             if (!_deadlines.IsCurrent(session, lease)) return;
@@ -600,16 +655,16 @@ public sealed partial class NewActivityService
     {
         // LC_DAL_ServerInfo.PackServerBasicInfo uses floor((logic-open)/86400)+1.
         long day = (long)Math.Floor((Now - _activityClock.ServerOpen) / 86400d) + 1;
-        if (session.ActivityServerDay == day) return;
-        session.ActivityServerDay = day;
+        if (session.Activities.ActivityServerDay == day) return;
+        session.Activities.ActivityServerDay = day;
         await session.SendGameAsync(30130, new ServerBasicInfo
         { ServerOpenTime = (ulong)_activityClock.ServerOpen, ServerLogicTime = (ulong)Now });
         await _functions.SyncAsync(session);
     }
 
-    private void QueueRefresh(GameSession session)
+    internal void QueueRefresh(GameSession session)
     {
-        if (!session.ActivitiesReady) return;
+        if (!session.Activities.ActivitiesReady) return;
         if (!_loop.IsOnLoop)
         {
             var role = session.Role;

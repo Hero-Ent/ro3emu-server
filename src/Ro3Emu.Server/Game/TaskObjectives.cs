@@ -18,7 +18,8 @@ public sealed partial class TaskService
         TTreasure = 314001, TSlotRefine = 103021, TCraftQuality = 103006, TCollect = 103050,
         TEquipmentQuality = 106002, TStrength = 103004, TRefineCount = 103005, TMvp = 103011,
         TSkillRank = 311001, TCargo = 103053, TPydDownload = 106701, TAfkSeconds = 106901, TRestrictUse = 106906,
-        TOnePieceCount = 103049, TTimedBattle = 106509, TCaravan = 104011, TDungeonPass = 101018, TAreaAction = 106903;
+        TCaravan = 104011, TDungeonPass = 101018, TAreaAction = 106903;
+    internal const int TOnePieceCount = 103049, TTimedBattle = 106509;
 
     // Growth-manual child targets (TaskService.GrowthManual.cs). Displays from ProgressConfig/Localization: 326002
     // "Activate ${1} talents" (zh_CN 激活的天赋达到${1}, its unmet tip 天赋等级不足 "talent level too low": counted as
@@ -44,12 +45,12 @@ public sealed partial class TaskService
     // 210011 [210011, n]: TaskConfig 1602120 "Guild Activities - Hunting Challenge" (type 16, _kEXECAction 115 3015) is
     // its only user. The client has no formatter for it; R is the trailing count, as the sibling 104011 caravan departure
     // (inferred). Credited once per event when a member takes part (GuildHuntingService).
-    private const int TGuildHunt = 210011;
+    internal const int TGuildHunt = 210011;
 
     // 210010 [210010, n] "Guild Activities - Wedding Crashers" (guild quest 1602110, accepted by the hidden DailyActivity
     // 3014's _iTaskReceiveAction ["31","1","1602110"]): one per Wedding Crashers clear (DraculaWeddingService). Its
     // TaskTargetConfig row is not exported; counting a successful rescue, not an entry, is (inferred).
-    private const int TDraculaWedding = 210010;
+    internal const int TDraculaWedding = 210010;
 
     // Growth Classroom modules Pet 1004, Divine Totem 1005, Soul Echo 1006 and Equip 1002 (also side quests, the growth
     // manual and type 13 echo quests). R per LC_ConditionDefine.m_kGetDesFunctionGroup (LC_InteractCondition.lua):
@@ -114,7 +115,8 @@ public sealed partial class TaskService
     //   since the target has none (inferred).
     private const int TDummyChallenge = 210006;
     private const int TStunts = 302005, TPetRoom = 306004, TTenBossWin = 106602, TTreasureDig = 106802,
-        TCoffinOrSurvivor = 210012, TDragonCoffin = 210009, TLeagueJoin = 106603, TGveJoin = 103014;
+        TLeagueJoin = 106603, TGveJoin = 103014;
+    internal const int TCoffinOrSurvivor = 210012, TDragonCoffin = 210009;
 
     // Survivor Battle weekly targets (TaskConfig 2501-2507, type 10), LC_InteractCondition Chicken* (:2030-2050 and the
     // default formatter): 106501 ChickenRankWeek [top, n], 106502 ChickenUseItem [item type, n] and 106505
@@ -155,7 +157,8 @@ public sealed partial class TaskService
     // - 106610 [n] "Reach @{1} Battle Merit" (120001-120005, Realm Campaign 107; ProgressConfig "Earn a total of ${1} Personal
     //   Points in the Territory War"): the Battle Merit points earned this Territory War season (TerritoryWarsService
     //   GloryState.Points, not the spendable currency 15).
-    private const int TGvgJoin = 106605, TGvgWin = 106606, TLogin = 106801, TBattleMerit = 106610;
+    private const int TGvgJoin = 106605, TGvgWin = 106606, TBattleMerit = 106610;
+    internal const int TLogin = 106801;
 
     /// <summary>106610: this season's Battle Merit points of a loaded role, -1 before it loads (TerritoryWarsService.GloryPoints).</summary>
     public Func<GameSession, long>? BattleMeritPoints { get; set; }
@@ -163,12 +166,12 @@ public sealed partial class TaskService
     // 106010 BarroomToDayActTime [n] "Today's active time in the Tavern" is the Tavern quest's target (TaskConfig 2000,
     // type 9, [106010,1200]; today's seconds in a room, TaskService.TavernTasks); the guild To-Do tasks reuse it as a
     // stand-in, [106010,5], an event counter (TaskService.GuildEvents). Other quests with it stay without a producer.
-    private const int TBarroomActTime = 106010;
+    internal const int TBarroomActTime = 106010;
 
     private readonly ConditionalWeakTable<MonsterUnit, HashSet<long>> _participants = [];
     private readonly HashSet<GameSession> _refreshQueued = [];
 
-    private void QueueRefresh(GameSession session)
+    internal void QueueRefresh(GameSession session)
     {
         if (session.Tasks == null || !_refreshQueued.Add(session)) return;
         _loop.PostOwned(session, async () => { _refreshQueued.Remove(session); await RefreshAsync(session); },
@@ -179,7 +182,7 @@ public sealed partial class TaskService
     /// Exact formatter R, independent of the domain predicate.
     /// Unsupported/malformed targets return -1. In particular, a trailing filter 0 is never a completion threshold.
     /// </summary>
-    private long Required(GameSession? session, long[] t) => t switch
+    internal long Required(GameSession? session, long[] t) => t switch
     {
         [TDialog, _, _, _] or [TArea, _, _] or [TJobChange, _] or [TTaskDone, _] or [TJobRank, _] or [TAreaAction, _, _, _]
             or [TGuide, _] or [TPydDownload, 1] or [TRentCareerSpecial, _] or [TValhallaLayer, _] or [TPetCamp, 0]
@@ -288,14 +291,14 @@ public sealed partial class TaskService
             TBaseLevel => p.Level,
             // 500130 [106901,3600] displays whole consumed minutes. Reading the committed
             // daily counter also repairs a disconnect between 5035 persistence and the quest sync (inferred).
-            TAfkSeconds => s.WildAfk is { } afk && s.Daily?.DailyEpoch == afk.DailyEpoch ? afk.ConsumedTodaySeconds : 0,
+            TAfkSeconds => s.Activities.WildAfk is { } afk && s.Activities.Daily?.DailyEpoch == afk.DailyEpoch ? afk.ConsumedTodaySeconds : 0,
             TJobRank => _data.Row("JobConfig", p.Career) is { } job && GameData.Int(job, "_iJobRank") >= t[1] ? 1 : 0,
             TSkillPoints => _skills.SpentPoints(p),
             TSkillRank => _skills.SpentPoints(p, (int)t[1]),
             TStatPoints => _character.SpentStatPoints(p),
             TTaskDone => IsDelivered(s, t[1]) ? 1 : 0,
             TJobChange => IsDescendant(p.Career, t[1]) ? 1 : 0,
-            TGuide => s.TaskRuntime.CompletedGuides.Contains(t[1]) ? 1 : 0,
+            TGuide => s.Activities.TaskRuntime.CompletedGuides.Contains(t[1]) ? 1 : 0,
             TCollect or TSubmit => _character.CountOf(s, (int)t[1]),
             // TaskConfig[500070] [106906,1004,100]: committed consumption, not current balance or item 5.
             TRestrictUse => LifeJobService.DailyEnergyUsed(s, t[1]),
@@ -306,23 +309,23 @@ public sealed partial class TaskService
             TCardQuality => s.Items.LongCount(i => i.Grid < 0 && _character.IsCard(i.Entry) && ItemQuality(i.Entry) >= t[1]),
             TCardStars => s.Items.LongCount(i => i.Grid < 0 && _character.IsCard(i.Entry) && (i.Attrs?.GetValueOrDefault(502) ?? 0) >= t[1]),
             TTreasure => ReferenceEquals(s.CardLibraryReadyAttachment, s.Attachment)
-                ? s.Library?.Cards.Values.LongCount(c => c.TreasureUnlock && ItemQuality((int)c.CardId) >= t[1]) ?? 0 : 0,
+                ? s.Profile.Library?.Cards.Values.LongCount(c => c.TreasureUnlock && ItemQuality((int)c.CardId) >= t[1]) ?? 0 : 0,
             TResonance => _character.Resonance(s, "RefiningEffectTable"),
-            TTotalRefine => Enumerable.Range(1, 7).Sum(g => (long)s.EquipLevels.Refine.GetValueOrDefault(g)),
-            TRefineSlots => Enumerable.Range(1, 7).LongCount(g => s.EquipLevels.Refine.GetValueOrDefault(g) > 0),
+            TTotalRefine => Enumerable.Range(1, 7).Sum(g => (long)s.Profile.EquipLevels.Refine.GetValueOrDefault(g)),
+            TRefineSlots => Enumerable.Range(1, 7).LongCount(g => s.Profile.EquipLevels.Refine.GetValueOrDefault(g) > 0),
             // Slot 0 is "all equipment slots" (growth titles 4/5, 704060 [103021,0,2]): the lowest of grids 1..7 (inferred).
-            TSlotRefine => t[1] == 0 ? Enumerable.Range(1, 7).Min(g => (long)s.EquipLevels.Refine.GetValueOrDefault(g))
-                : s.EquipLevels.Refine.GetValueOrDefault((int)t[1]),
+            TSlotRefine => t[1] == 0 ? Enumerable.Range(1, 7).Min(g => (long)s.Profile.EquipLevels.Refine.GetValueOrDefault(g))
+                : s.Profile.EquipLevels.Refine.GetValueOrDefault((int)t[1]),
             // The active plan's purchased talent levels (the Battle Oath is its own track).
-            TTalentLevels => s.SeasonTalent is { } talent && talent.Plan.TryGetValue(talent.CurPlanId, out var plan)
+            TTalentLevels => s.Season.SeasonTalent is { } talent && talent.Plan.TryGetValue(talent.CurPlanId, out var plan)
                 ? plan.TalentNodes.Values.Sum(n => n.CurrentLevel) : 0,
             TPetsDeployed => s.Pets?.SetupPlans.GetValueOrDefault(s.Pets.CurrentPlan)?.SetUpPets.Values.LongCount(id => id != 0) ?? 0,
-            TTowerFloor or TTowerFloorReached => s.Tower is { LayerConfID: > 0 } tower && _data.Table("PetFloorConfig").Values
+            TTowerFloor or TTowerFloorReached => s.Instances.Tower is { LayerConfID: > 0 } tower && _data.Table("PetFloorConfig").Values
                 .FirstOrDefault(r => GameData.Int(r, "_iID") == tower.LayerConfID) is { ValueKind: JsonValueKind.Object } floor
                 ? GameData.Int(floor, "_iFloor") : 0,
-            TStrength => s.EquipLevels.Strength.GetValueOrDefault((int)t[1]),
+            TStrength => s.Profile.EquipLevels.Strength.GetValueOrDefault((int)t[1]),
             TRentCareerSpecial => CareerSpecialService.HoldsSubType(s, _data, t[1]) ? 1 : 0,
-            TValhallaLayer => DungeonService.ValhallaCleared(s.Dungeons).Contains(t[1]) ? 1 : 0,
+            TValhallaLayer => DungeonService.ValhallaCleared(s.Instances.Dungeons).Contains(t[1]) ? 1 : 0,
             TMonsterHunt => MonsterHuntService.AreaProgress(s, t[1]),
             // Pets load after the quests at login (RoleSystems): keep the stored value until the post-login refresh.
             TPetQuality => s.Pets?.ListPet.Values.LongCount(pet => PetQuality(pet.PetId) >= t[1]) ?? -1,
@@ -542,7 +545,7 @@ public sealed partial class TaskService
         using var gate = await LockTasksAsync(session);
         if (BeforeProgress is { } before) await before(session);
         if (session.Tasks == null || !GuideExists(guide)) return;
-        session.TaskRuntime.CompletedGuides.Add(guide);
+        session.Activities.TaskRuntime.CompletedGuides.Add(guide);
         await SettleAsync(session);
     }
 

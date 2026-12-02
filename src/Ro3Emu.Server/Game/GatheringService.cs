@@ -10,8 +10,11 @@ namespace Ro3Emu.Server.Game;
 /// Placement, refresh-time units, and terminal Idle ordering are inferred from the client;
 /// the concrete source/config/client contracts are cited there. All mutable state runs on GameLoop.
 /// </summary>
-public sealed partial class GatheringService : IGameTicker
+public sealed partial class GatheringService : IGameTicker, Messaging.INpcInteractionHandler
 {
+    int Messaging.INpcInteractionHandler.Order => 300;
+    Task<bool> Messaging.INpcInteractionHandler.TryInteractAsync(GameSession session, NpcInteractionReq request) =>
+        TryInteractAsync(session, request);
     public const uint Interaction = 32700;
     public const uint StateChange = 32702;
     public const uint EntityBaseChange = 31049;
@@ -232,7 +235,7 @@ public sealed partial class GatheringService : IGameTicker
     private static int PersonalCount(GameSession session, GatheringUnit node)
     {
         int live = node.PersonalCounts.GetValueOrDefault(session.Role!.Id);
-        int saved = session.LifeJob?.GeneralCollectionTimesByMap.GetValueOrDefault(node.SceneEntry)?
+        int saved = session.Season.LifeJob?.GeneralCollectionTimesByMap.GetValueOrDefault(node.SceneEntry)?
             .Times.GetValueOrDefault(node.Source.Id) ?? 0;
         return Math.Max(live, saved);
     }
@@ -563,7 +566,7 @@ public sealed partial class GatheringService : IGameTicker
     {
         var node = pending.Node;
         if (session.Role == null || session.SceneLoading || session.Dead || session.SceneEntry != node.SceneEntry
-            || session.WorldScene != node.WorldScene || session.LastCombatMs >= pending.StartedMs
+            || session.WorldScene != node.WorldScene || session.Combat.LastCombatMs >= pending.StartedMs
             || !_runtimes.TryGetValue(node.RuntimeMap, out var owner) || owner.Retired
             || !_nodes.ContainsKey(node.Uid) || node.Depleted || !Near(session, node)
             || Moved(session.Position, pending.StartPosition)) return ErrorCodes.NpcMissing;

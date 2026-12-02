@@ -236,7 +236,7 @@ public sealed partial class TavernService : Messaging.IMessageModule, IGameTicke
                     if (online.TryGetValue(role, out var session))
                     {
                         member.OfflineSinceMs = 0;
-                        if (session.Tavern != null && Accrue(session, role, seconds)) flush.Add(session);
+                        if (session.Social.Tavern != null && Accrue(session, role, seconds)) flush.Add(session);
                     }
                     else if (member.OfflineSinceMs == 0) member.OfflineSinceMs = nowMs;
                     else if (nowMs - member.OfflineSinceMs >= OfflineGraceMs) dropped.Add(role);
@@ -254,7 +254,7 @@ public sealed partial class TavernService : Messaging.IMessageModule, IGameTicke
         _pendingSeconds[role] = pending;
         if (pending >= FlushSeconds) return true;
         // The day's quest completes on time, not at the next minute.
-        var state = Rolled(session.Tavern!);
+        var state = Rolled(session.Social.Tavern!);
         return !state.TodayComplete && state.TodaySeconds + (int)pending >= ActSeconds();
     }
 
@@ -296,7 +296,7 @@ public sealed partial class TavernService : Messaging.IMessageModule, IGameTicke
 
     private static bool IsForbidden(Room room, long role, long now) => room.Forbidden.TryGetValue(role, out long until) && until > now;
 
-    private GameSession? Online(long role) => _sessions.All().FirstOrDefault(s => s.Role?.Id == role);
+    private GameSession? Online(long role) => _sessions.ByRole(role);
 
     private long NowMs() => _clock.GetUtcNow().ToUnixTimeMilliseconds();
 

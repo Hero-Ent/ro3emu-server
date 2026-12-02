@@ -40,6 +40,18 @@ public sealed class WorldSessionState
     public long TemporaryLeaveUntilMs { get; set; }
     public long TypingWindowStartMs { get; set; }
     public int TypingInWindow { get; set; }
+    public DateTime PositionSavedUtc { get; set; }
+    /// <summary>Time of the last accepted walk (speed check).</summary>
+    public DateTime LastWalkUtc { get; set; }
+    /// <summary>WalkReq.dir of the last accepted walk: degrees, 0 = +z, clockwise toward +x.</summary>
+    public float WalkDir { get; set; }
+    /// <summary>The last accepted walk was a move, not a stop: the client is somewhere along it now.</summary>
+    public bool Walking { get; set; }
+    /// <summary>EntityBase.teamId on this player's unit: its party (TeamService.SyncUnitTeamAsync), 0 when solo.</summary>
+    public long UnitTeamId { get; set; }
+    /// <summary>Position before the latest WALK, to tell walks from jumps.</summary>
+    public Romsg.Vec3 PreviousPosition { get; set; } = new();
+    public bool SceneRecoveryRequired { get; set; }
 }
 
 /// <summary>
@@ -82,10 +94,9 @@ public sealed partial class WorldCoreService : IGameTicker
     private readonly ulong _serverOpenSeconds;
 
     public WorldCoreService(World world, WorldData worldData, GameData data, RoleStore roles, SessionRegistry sessions,
-        SceneService scene, CharacterService character, CombatService combat, BuffService buffs, MonsterService monsters, TeamService teams,
-        GameLoop loop, TimeProvider clock, GmCommands gm, DungeonService dungeons, SeasonService seasons,
-        DailyActivityService daily, SeasonRefineService seasonRefine, FirstHeartService firstHeart, PersonalService personal, PublicLineManager lines, ChatService chat,
-        MountService mounts)
+        SceneService scene, CharacterService character, CombatService combat, BuffService buffs, TeamService teams,
+        GameLoop loop, TimeProvider clock, DungeonService dungeons, SeasonService seasons,
+        DailyActivityService daily, SeasonRefineService seasonRefine, FirstHeartService firstHeart, PersonalService personal, PublicLineManager lines)
     {
         this._world = world; this._worldData = worldData; this._data = data; this._roles = roles; this._sessions = sessions;
         this._scene = scene; this._character = character; this._combat = combat; this._buffs = buffs; this._teams = teams; this._clock = clock;
@@ -99,30 +110,29 @@ public sealed partial class WorldCoreService : IGameTicker
         _serverOpenSeconds = (ulong)seasons.StartTime;
         scene.AddOwnedAfterLoaded(LoadedAsync);
         scene.Leaving.Subscribe(LeavingAsync);
-        monsters.TargetChanged.Subscribe(TargetChangedAsync);
         combat.ReviveOffer = OfferReviveAsync;
         combat.ReviveCheck = dungeons.ExternalReviveError;
         combat.ReviveItemSkill = ReviveItemSkillAsync;
         combat.MountFlightSwitch = MountFlightSwitchAsync;
-        mounts.LandFlyingRider = ForceLandAsync;
         character.WingJump = WingJumpAsync;
         character.RegisterItemAction(TaskJumpMapAction, UseQuestWingAsync);
         scene.QueuePublicAdmission = QueueAdmissionAsync;
         scene.PreferredLine = PreferredLine;
-        lines.HasPendingWork.Subscribe(monsters.HasPendingWork);
-        lines.HasPendingWork.Subscribe(combat.HasPendingMapWork);
-        lines.Retiring.Subscribe(monsters.RetireRuntimeAsync);
-        lines.Retiring.Subscribe(chat.RetireLineAsync);
-        lines.Retiring.Subscribe(key => { _sceneVariables.Remove(key.WorldScene); return Task.CompletedTask; });
-        gm.Register("line", "[n|new|info] (TEST AID)", scene.LineCommandAsync);
-        gm.Register("worldcustom", "id value", async (s, a) => await SetCustomAsync(s, new CustomData
-        { Id = long.Parse(a[0]), CustomParam = new CustomParam { Tp = (CustomParam.Types.ParamType)3, LongParam = long.Parse(a[1]) } }));
-        gm.Register("worldleave", "seconds", (s, a) => BeginTemporaryLeaveAsync(s, int.Parse(a[0])));
-        gm.Register("scenevar", "id value", (s, a) => SetSceneVariableAsync(s.WorldScene, new CommonPublicVar { VarId = int.Parse(a[0]), Vi64 = { long.Parse(a[1]) } }));
+    }
+
+    internal void WireWorldHooks(MonsterService monsters, ChatService chat, MountService mounts)
+    {
+        monsters.TargetChanged.Subscribe(TargetChangedAsync);
+        mounts.LandFlyingRider = ForceLandAsync;
+        _lines.HasPendingWork.Subscribe(monsters.HasPendingWork);
+        _lines.HasPendingWork.Subscribe(_combat.HasPendingMapWork);
+        _lines.Retiring.Subscribe(monsters.RetireRuntimeAsync);
+        _lines.Retiring.Subscribe(chat.RetireLineAsync);
+        _lines.Retiring.Subscribe(key => { _sceneVariables.Remove(key.WorldScene); return Task.CompletedTask; });
     }
 
     private long Now => _clock.GetUtcNow().ToUnixTimeMilliseconds();
-    private GameSession? Player(long uid) => _sessions.All().FirstOrDefault(s => s.Role?.Id == uid);
+    private GameSession? Player(long uid) => _sessions.ByRole(uid);
     private int PreferredLine(GameSession s, long map)
     {
         if (s.Role == null) return 0;
@@ -478,7 +488,7 @@ public sealed partial class WorldCoreService : IGameTicker
         {
             var member = group.First();
             var leader = Player(_teams.TeamOf(member.Role!.Id).Leader);
-            var packet = new TeamTargetAndEnemy { LeaderTargetId = leader?.WorldScene == group.Key.Scene ? leader.LockTarget : 0 };
+            var packet = new TeamTargetAndEnemy { LeaderTargetId = leader?.WorldScene == group.Key.Scene ? leader.Combat.LockTarget : 0 };
             packet.TeamEnemyList.Add(group.SelectMany(s => s.WorldState.Hatred).Distinct().Order());
             string signature = Convert.ToBase64String(packet.ToByteArray());
             foreach (var s in group)

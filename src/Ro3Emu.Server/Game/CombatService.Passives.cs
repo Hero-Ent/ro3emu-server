@@ -74,7 +74,7 @@ public sealed partial class CombatService
         [16302] = AxesAndMaces, // Axe Mastery: "When equipped with an axe or mace, increases your Physical ATK ..."
     };
 
-    private const int DoubleAttackGroup = 15002, SupersonicBlow = 15103, ArcaneMastery = 14207, TurnUndead = 14118;
+    internal const int DoubleAttackGroup = 15002, SupersonicBlow = 15103, ArcaneMastery = 14207, TurnUndead = 14118;
     private const long CritAttribute = 111; // AttributeConfig "CRIT"; Advanced Katar Mastery's "+1 Crit" row is [111, 100]
     private int[]? _passiveGroups;
 
@@ -157,7 +157,7 @@ public sealed partial class CombatService
     /// below ${1}%, and changes the percentage damage multiplier increase to ${2}%": the third pair below its ${1}%. The
     /// target's Life is read before the hit (inferred).
     /// </summary>
-    private int SonicBlowBranch(GameSession s, MonsterUnit target, JsonElement row)
+    internal int SonicBlowBranch(GameSession s, MonsterUnit target, JsonElement row)
     {
         var skill = new SkillConfig(row);
         if (skill.ScriptLogic != "SonicBlow" || skill.LogicData is not [_, _, var threshold, ..] || skill.DamageParam1.Length < 2) return 0;

@@ -21,10 +21,12 @@ public sealed partial class SiegeTests : IAsyncLifetime
     private static readonly TimeZoneInfo Zone = TimeZoneInfo.FindSystemTimeZoneById("Central European Standard Time");
     private sealed class Clock(long start) : TimeProvider
     {
-        private long _seconds = start;
-        public override DateTimeOffset GetUtcNow() => DateTimeOffset.FromUnixTimeSeconds(Interlocked.Read(ref _seconds));
+        private long _ms = start * 1000;
+        public long NowMs => Interlocked.Read(ref _ms);
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.FromUnixTimeMilliseconds(Interlocked.Read(ref _ms));
         public override TimeZoneInfo LocalTimeZone => Zone;
-        public void Set(long value) => Interlocked.Exchange(ref _seconds, value);
+        public void Set(long value) => Interlocked.Exchange(ref _ms, value * 1000);
+        public void AdvanceMs(long ms) => Interlocked.Add(ref _ms, ms);
     }
     // The exported siege occurrence (DailyActivityConfig 115) in the week of 12 Oct 2026, and the following one.
     private readonly ScheduleRows.Window _siege, _nextSiege;
@@ -298,7 +300,7 @@ public sealed partial class SiegeTests : IAsyncLifetime
                     }
                 });
             Assert.Equal(gd, Service<TerritoryWarsService>().OwnerOf(1));
-            var run = Session(attack).SiegeBattle!;
+            var run = Session(attack).Instances.SiegeBattle!;
             await OnLoop(() => Service<SceneService>().TeleportInMapAsync(Session(defense),
                 Service<Ro3Emu.Server.Maps.WorldData>().Map(2230101)!.Points[44]));
             await defense.SendGameAsync(CombatService.UseSkill, new CastSkillReq { SkillId = 1000001, TargetId = run.Crystal!.Uid });
@@ -307,8 +309,8 @@ public sealed partial class SiegeTests : IAsyncLifetime
             await defense.SendGameAsync(GuildService.Leave, new GuildMemberLeaveReq());
             Assert.Equal(0, (await Next(defense, GuildService.Leave, GuildMemberLeaveResp.Parser)).Result);
             await OnLoop(Service<TerritoryWarsService>().ReconcileAsync);
-            Assert.Null(Session(defense).SiegeBattle);
-            Assert.Equal(0, Session(defense).EventFaction);
+            Assert.Null(Session(defense).Instances.SiegeBattle);
+            Assert.Equal(0, Session(defense).Instances.EventFaction);
             Assert.False(Service<TerritoryWarsService>().Hostile(Session(attack), Session(defense)));
             // Guild departure sends a real return handoff; finish it before advancing the load deadline clock.
             var returned = await Next(defense, MsgId.SwitchSceneLine, SwitchSceneLineResp.Parser);

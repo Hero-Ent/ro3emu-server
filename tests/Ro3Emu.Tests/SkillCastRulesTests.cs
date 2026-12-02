@@ -69,7 +69,7 @@ public sealed partial class SkillCombatTests
         await Next(alice, CombatService.SkillHit, SkillHitInfo.Parser, h => h.SessionId == accepted.SessionId);
         // ...and is released when the cast ends, so the client resumes the player's path.
         await Next(alice, CombatService.AoiAttrChange, AOIAttrChange.Parser, x => x.ForbidInfo != null && (x.ForbidInfo.Data.Values[0] & 4) == 0);
-        Assert.Equal(0, await Loop.InvokeAsync(() => Task.FromResult(Session("alice").CastWalkLock)));
+        Assert.Equal(0, await Loop.InvokeAsync(() => Task.FromResult(Session("alice").Combat.CastWalkLock)));
     }
     [ClientDataFact]
     public async Task ADashPinsTheControlledUnitWhereItEnds()

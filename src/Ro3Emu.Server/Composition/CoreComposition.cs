@@ -65,6 +65,7 @@ internal static partial class CoreComposition
         services.AddSingleton<World>();
         services.AddSingleton<WorldData>();
         services.AddSingleton<SceneService>();
+        services.AddSingleton<Game.Messaging.INpcInteractionHandler>(sp => sp.GetRequiredService<SceneService>());
         services.AddSingleton<WorldEffectsService>();
         services.AddSingleton<WorldCoreService>();
         services.AddSingleton<WorldCommonService>();
@@ -100,6 +101,8 @@ internal static partial class CoreComposition
         services.AddSingleton<Game.Messaging.IMessageModule, WorldMessages>();
         services.AddSingleton<Game.Messaging.IMessageModule, EconomyMessages>();
         services.AddSingleton<Game.Messaging.IMessageModule, CharacterMessages>();
+        services.AddSingleton<Game.Messaging.IMessageModule, CharacterGearMessages>();
+        services.AddSingleton<Game.Messaging.IMessageModule, CharacterCompanionMessages>();
         services.AddSingleton<Game.Messaging.IMessageModule, SocialMessages>();
         services.AddSingleton<Game.Messaging.IMessageModule, ActivitiesMessages>();
         services.AddSingleton<Game.Messaging.IMessageModule, AdventureGroupMessages>();
@@ -194,7 +197,10 @@ internal static partial class CoreComposition
     public static void WireWorld(WebApplication app)
     {
         app.Services.GetRequiredService<WorldEffectsService>(); // scene/monster effect hooks before clients connect
-        app.Services.GetRequiredService<WorldCoreService>();
+        app.Services.GetRequiredService<WorldCoreService>().WireWorldHooks(
+            app.Services.GetRequiredService<MonsterService>(),
+            app.Services.GetRequiredService<ChatService>(),
+            app.Services.GetRequiredService<MountService>());
         app.Services.GetRequiredService<WorldInteractionService>();
     }
 
@@ -214,6 +220,14 @@ internal static partial class CoreComposition
         var scene = app.Services.GetRequiredService<SceneService>();
         var world = app.Services.GetRequiredService<World>();
         var worldData = app.Services.GetRequiredService<WorldData>();
+        var worldCore = app.Services.GetRequiredService<WorldCoreService>();
+
+        gm.Register("line", "[n|new|info] (TEST AID)", scene.LineCommandAsync);
+        gm.Register("worldcustom", "id value", async (s, a) => await worldCore.SetCustomAsync(s, new Romsg.CustomData
+        { Id = long.Parse(a[0]), CustomParam = new Romsg.CustomParam { Tp = (Romsg.CustomParam.Types.ParamType)3, LongParam = long.Parse(a[1]) } }));
+        gm.Register("worldleave", "seconds", (s, a) => worldCore.BeginTemporaryLeaveAsync(s, int.Parse(a[0])));
+        gm.Register("scenevar", "id value", (s, a) => worldCore.SetSceneVariableAsync(s.WorldScene,
+            new Romsg.CommonPublicVar { VarId = int.Parse(a[0]), Vi64 = { long.Parse(a[1]) } }));
 
         // GmFlyToTarget [target id]: next to a player (role id), a monster or other world unit, or an NPC.
         gm.RegisterOp(GmCommands.OpFlyToTarget, async (s, args) =>
@@ -221,7 +235,7 @@ internal static partial class CoreComposition
             long uid = GmCommands.L(args[0]);
             if (uid == s.Role!.Id) return "That is you.";
             (RuntimeMapKey Map, long Scene, float X, float Y, float Z)? target = null;
-            if (sessions.All().FirstOrDefault(o => o.Role?.Id == uid) is { } player)
+            if (sessions.ByRole(uid) is { } player)
                 target = (player.RuntimeMap, player.SceneEntry, player.Position.X, player.Position.Y, player.Position.Z);
             else if (world.AllUnits().FirstOrDefault(u => u.Uid == uid) is { } unit)
                 target = (unit.RuntimeMap, unit.SceneEntry, unit.X, unit.Y, unit.Z);

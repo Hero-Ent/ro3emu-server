@@ -33,7 +33,7 @@ public sealed class LifeEnergyAwardTests
         Assert.Equal(300, host.Service<RoleStore>().LoadProgress(role).Currency.GetValueOrDefault(Vigor));
     }
 
-    private static long Energy(GameSession s) => s.Restrictions?.RestrictCount.GetValueOrDefault(LifeJobService.VigorId)?.Count ?? -1;
+    private static long Energy(GameSession s) => s.Season.Restrictions?.RestrictCount.GetValueOrDefault(LifeJobService.VigorId)?.Count ?? -1;
     private static long Balance(GameSession s) => s.Progress?.Currency.GetValueOrDefault(Vigor) ?? -1;
 
     private static Task Award(SyntheticHost host, int count) => host.Service<GameLoop>().InvokeAsync(async () =>

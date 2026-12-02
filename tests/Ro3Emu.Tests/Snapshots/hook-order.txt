@@ -3,17 +3,17 @@ AppraisalService.Appraised (1)
 AuctionService.GuildBid (1)
   TaskService.OnGuildAuctionBid
 BuffService.Changed (4)
-  CombatService.RefreshSkillParametersAsync
   SkillService.RefreshFollowUpsAsync
+  SkillCastingService.RefreshSkillParametersAsync
   TalentProcs.OnBuffsChangedAsync
   StealthEffects.PublishAsync
 BuffService.ControlResisted (1)
   PassiveSkills.OnControlResistedAsync
 BuffService.Expired (1)
-  CombatService.BuffExpiredAsync
+  SkillCastingService.BuffExpiredAsync
 BuffService.UnitChanged (2)
   CombatService.PublishMonsterAttributesAsync
-  CombatService.PublishTowerPetStatsAsync
+  PetCombatService.PublishTowerPetStatsAsync
 CardService.CollectionChanged (2)
   AchievementService.<.ctor> lambda
   FirstHeartService.<.ctor> lambda
@@ -27,12 +27,12 @@ CharacterService.DynamicProperties (4)
 CharacterService.ExpCredited (1)
   CheatMonitor.ExpGained
 CharacterService.ExtraAttributes (11)
-  PetService.Attributes
   CombatService.PassiveAttributes
   CombatService.ResonanceAttributes
   MountService.Attributes
   LifeJobService.FoodAttributes
   EmblemService.ResonanceAttributes
+  PetService.Attributes
   SeasonRefineService.ActiveAttributes
   TotemService.Attributes
   TalentProcs.SoulReaperAttributes
@@ -70,16 +70,16 @@ CharacterService.ProgressHandlers (12)
   EmojiService.RefreshUnlocksAsync
 CharacterService.SpecialItemUse (5)
   WardrobeService.TryUseAppearanceItemAsync
-  PetService.TryUseSelfChooseAsync
-  CharacterService.UseItemActionAsync
   MountService.TryUseItemAsync
+  CharacterInventoryService.UseItemActionAsync
+  PetService.TryUseSelfChooseAsync
   ItemBoxService.TryOpenAsync
 CharacterService.StateChanged (10)
   TaskService.QueueRefresh
   LifeJobService.SyncVigorChange
   LifeJobService.QueueEnergyCredit
   NewActivityService.QueueRefresh
-  TerritoryWarsService.<.ctor> lambda
+  FactionWorldService.<.ctor> lambda
   AchievementService.QueueRecheck
   FirstHeartService.MarkDirty
   PowerService.Queue
@@ -92,7 +92,7 @@ ChatService.TextSent (1)
   TaskService.OnChatSent
 CombatService.AfterLethalPublication (2)
   MvpService.FinalizePreparedAsync
-  TerritoryWarsService.MachineDestroyedAsync
+  WarMachineService.MachineDestroyedAsync
 CombatService.BeforeCast (1)
   MountService.DismountForCastAsync
 CombatService.BeforeKilled (3)
@@ -102,56 +102,56 @@ CombatService.BeforeKilled (3)
 CombatService.BeforeLethalPublication (1)
   MvpService.PrepareKilledAsync
 CombatService.BossAreaLanded (1)
-  DungeonService.TrialBreakersAsync
+  RaidTrialsService.TrialBreakersAsync
 CombatService.CardHitReactions (1)
   CardEffects.ReflectAsync
 CombatService.CastLanded (4)
-  TimedBattleService.ChickenCastAsync
+  ChickenBattleService.ChickenCastAsync
   CasualBattleService.CastLandedAsync
   TotemEffects.OnCastAsync
   StealthEffects.BackSlideCamouflageAsync
 CombatService.CastResolved (7)
   CombatService.AutoCounterOnCastAsync
-  CombatService.SupportSkillOnCastAsync
-  CombatService.ReadingExtraCastAsync
-  CombatService.ClassLoopsOnCastAsync
+  CombatEffectsService.SupportSkillOnCastAsync
+  SkillCastingService.ReadingExtraCastAsync
+  SkillCastingService.ClassLoopsOnCastAsync
   CardEffects.OnCastResolvedAsync
   TalentProcs.OnCastResolvedAsync
   PassiveSkills.OnCastResolvedAsync
 CombatService.DamageAdjusters (10)
-  CombatService.<WireGuardians> lambda
-  CombatService.<WireGuardians> lambda
-  DungeonService.TrialDamage
-  DungeonService.<.ctor> lambda
+  PetCombatService.<WireGuardians> lambda
+  PetCombatService.<WireGuardians> lambda
+  RaidTrialsService.TrialDamage
+  RaidTrialsService.<WireCombat> lambda
   MvpService.<.ctor> lambda
-  TerritoryWarsService.<.ctor> lambda
+  SiegeService.<.ctor> lambda
   TowerService.<RegisterSuppression> lambda
   TotemEffects.AdjustDamage
   CardEffects.AdjustDamage
   PassiveSkills.PreyOnTheWeakDamage
 CombatService.Dealt (5)
   TaskService.<.ctor> lambda
-  DungeonService.<.ctor> lambda
+  DungeonService.<BindSubsystems> lambda
   TimedBattleService.DragonDealt
   CasualBattleService.BossDealt
   GuildHuntingService.Dealt
 CombatService.DealtAsync (9)
-  CombatService.GuardianDamageReactionAsync
-  CombatService.GuardianWindowMonsterHitAsync
-  CombatService.<WireGuardians> lambda
-  CombatService.DamageDealtTriggersAsync
-  DungeonService.TrialBossHitAsync
+  PetCombatService.GuardianDamageReactionAsync
+  PetCombatService.GuardianWindowMonsterHitAsync
+  PetCombatService.<WireGuardians> lambda
+  RaidTrialsService.TrialBossHitAsync
+  SkillCastingService.DamageDealtTriggersAsync
   TotemEffects.OnDealtAsync
   CardEffects.OnDealtAsync
   TalentProcs.RowProcsOnDealtAsync
   StealthEffects.<.ctor> lambda
 CombatService.EventDamageRecorded (8)
   MvpService.<.ctor> lambda
-  NewActivityService.OnTreasureMonsterDamagedAsync
+  AdventureActivityService.OnTreasureMonsterDamagedAsync
   TrainingService.<.ctor> lambda
   TerritoryWarsService.DamageRecordedAsync
-  TerritoryWarsService.SiegeDamageRecordedAsync
-  TerritoryWarsService.MachineDamageRecordedAsync
+  WarMachineService.MachineDamageRecordedAsync
+  SiegeService.SiegeDamageRecordedAsync
   GuildLeagueService.MonsterDamagedAsync
   FieldDummyService.<.ctor> lambda
 CombatService.ExtraHeal (1)
@@ -163,36 +163,36 @@ CombatService.GrantedSkill (5)
   MountService.<.ctor> lambda
   CasualBattleService.<HookArena> lambda
   CasualBattleService.<HookArena> lambda
-  TerritoryWarsService.SeatSkill
+  WarMachineService.SeatSkill
 CombatService.Healed (3)
-  DungeonService.<.ctor> lambda
-  TimedBattleService.ChickenHealed
-  CasualBattleService.<.ctor> lambda
+  DungeonService.<BindSubsystems> lambda
+  ChickenBattleService.ChickenHealed
+  CasualBattleService.<WireBattleHooks> lambda
 CombatService.HealedAsync (3)
   TerritoryWarsService.BattleHealRecordedAsync
-  TerritoryWarsService.SiegeHealRecordedAsync
+  SiegeService.SiegeHealRecordedAsync
   GuildLeagueService.HealedAsync
 CombatService.IncomingDamageAdjusters (3)
-  DungeonService.<.ctor> lambda
+  RaidTrialsService.<WireCombat> lambda
   MvpService.<.ctor> lambda
   TotemEffects.AdjustIncomingDamageAsync
 CombatService.Killed (21)
   TaskService.OnKillAsync
   RewardService.KilledAsync
-  DungeonService.TrialObjectKilledAsync
+  RaidTrialsService.TrialObjectKilledAsync
   DungeonService.KilledAsync
   PronteraDefenseService.OnKilledAsync
   MvpService.OnKilledAsync
-  NewActivityService.OnTreasureMonsterKilledAsync
-  TimedBattleService.OnePieceKilledAsync
+  AdventureActivityService.OnTreasureMonsterKilledAsync
+  RiftBattleService.OnePieceKilledAsync
   TimedBattleService.DragonBossKilledAsync
   CasualBattleService.MonsterKilledAsync
   GuildCampfireService.KilledAsync
   GuildHuntingService.KilledAsync
   TerritoryWarsService.KilledAsync
-  TerritoryWarsService.SiegeKilledAsync
-  TerritoryWarsService.WorldKilledAsync
-  TerritoryWarsService.MachineKilledAsync
+  FactionWorldService.WorldKilledAsync
+  WarMachineService.MachineKilledAsync
+  SiegeService.SiegeKilledAsync
   TerritoryEscortService.CartKilledAsync
   GuildLeagueService.MonsterKilledAsync
   TowerService.KilledAsync
@@ -208,23 +208,23 @@ CombatService.PlayerDamageAdjusters (1)
   CardEffects.AdjustDamageTaken
 CombatService.PlayerDied (15)
   DungeonService.PlayerDiedAsync
-  NewActivityService.InterruptConchAsync
-  TimedBattleService.ChickenDiedAsync
-  TimedBattleService.OnePieceDiedAsync
+  AdventureActivityService.InterruptConchAsync
+  ChickenBattleService.ChickenDiedAsync
+  RiftBattleService.OnePieceDiedAsync
   CasualBattleService.DiedAsync
   WildAfkService.<.ctor> lambda
   TerritoryWarsService.DiedAsync
-  TerritoryWarsService.WorldDiedAsync
-  TerritoryWarsService.CannonDiedAsync
-  TerritoryWarsService.VehicleDiedAsync
-  TerritoryWarsService.PlatformLeavingAsync
+  FactionWorldService.WorldDiedAsync
+  WarMachineService.CannonDiedAsync
+  WarMachineService.VehicleDiedAsync
+  WarMachineService.PlatformLeavingAsync
   GuildLeagueService.DiedAsync
   TowerService.PlayerDiedAsync
   TalentProcs.OnDiedAsync
   EmojiService.<.ctor> lambda
 CombatService.PlayerKilled (4)
   TaskService.OnFactionPlayerKilledAsync
-  TerritoryWarsService.GloryKilledAsync
+  FactionWorldService.GloryKilledAsync
   TerritoryEscortService.PlayerKilledAsync
   TalentProcs.OnPlayerKilledAsync
 CombatService.PlayerRevived (2)
@@ -233,30 +233,30 @@ CombatService.PlayerRevived (2)
 CombatService.PvpDamageAdjusters (1)
   CardEffects.AdjustPvpDamage
 CombatService.PvpDealt (3)
-  TimedBattleService.ChickenDealt
+  ChickenBattleService.ChickenDealt
   CasualBattleService.Dealt
   TerritoryEscortService.PvpRecorded
 CombatService.PvpDealtAsync (6)
   TerritoryWarsService.PvpRecordedAsync
-  TerritoryWarsService.SiegePvpRecordedAsync
-  TerritoryWarsService.GloryHitAsync
+  FactionWorldService.GloryHitAsync
+  SiegeService.SiegePvpRecordedAsync
   GuildLeagueService.PvpAsync
   CardEffects.<.ctor> lambda
   StealthEffects.<.ctor> lambda
 CombatService.PvpHitLanded (1)
   CardEffects.OnPvpHitAsync
 CombatService.ReviveInfoOwners (5)
-  DungeonService.<.ctor> lambda
-  TimedBattleService.OwnsRevive
+  DungeonService.<BindSubsystems> lambda
+  ChickenBattleService.OwnsRevive
   CasualBattleService.<HookArena> lambda
   TerritoryWarsService.<.ctor> lambda
   GuildLeagueService.<HookBattle> lambda
 CombatService.Taken (2)
-  DungeonService.<.ctor> lambda
+  DungeonService.<BindSubsystems> lambda
   MvpService.OnTaken
 CombatService.TakenAsync (7)
-  CombatService.<WireGuardians> lambda
-  CombatService.HitTakenTriggersAsync
+  PetCombatService.<WireGuardians> lambda
+  SkillCastingService.HitTakenTriggersAsync
   TotemEffects.OnTakenAsync
   CardEffects.<.ctor> lambda
   TalentProcs.OnTakenAsync
@@ -302,7 +302,7 @@ GuildService.RightsChanged (1)
   GuildVoiceService.OnRightsChanged
 LifeJobService.ProjectedRestrictions (2)
   ExplorationNoteDrops.Remaining
-  TimedBattleService.RiftRestriction
+  RiftBattleService.RiftRestriction
 MonsterService.Born (1)
   MvpService.ApplyBornBuffsAsync
 MonsterService.TargetChanged (2)
@@ -324,7 +324,7 @@ NewActivityService.ProjectionChanged (1)
 PersonalService.Upvoted (1)
   TaskService.OnProfileLiked
 PetService.Changed (1)
-  CombatService.SyncGuardianWheelAsync
+  PetCombatService.SyncGuardianWheelAsync
 PublicLineManager.HasPendingWork (5)
   MvpService.HasPendingWork
   MonsterService.HasPendingWork
@@ -337,7 +337,7 @@ PublicLineManager.Retiring (6)
   MvpService.RetireLineAsync
   MonsterService.RetireRuntimeAsync
   ChatService.RetireLineAsync
-  WorldCoreService.<.ctor> lambda
+  WorldCoreService.<WireWorldHooks> lambda
 RewardService.ExtraKillDrops (3)
   ParagonService.StarCoreDrops
   TitleService.CrestDrops
@@ -359,13 +359,13 @@ SceneService.BeforeSelf (3)
 SceneService.Leaving (28)
   CombatService.ClearSkillsAsync
   BuffService.ClearOnSceneAsync
-  CombatService.ClearSceneSkillProtocolAsync
+  SkillCastingService.ClearSceneSkillProtocolAsync
   TowerService.AbandonAsync
   InstanceService.AbandonAsync
   WorldInteractionService.LeaveAsync
   DungeonService.AbandonAsync
   LifeJobService.CancelAsync
-  NewActivityService.LeaveConchesAsync
+  AdventureActivityService.LeaveConchesAsync
   TimedBattleService.LeavingAsync
   CasualBattleService.LeavingAsync
   CasualBattleService.<HookArena> lambda
@@ -373,11 +373,11 @@ SceneService.Leaving (28)
   TrainingService.<.ctor> lambda
   WildAfkService.<.ctor> lambda
   TerritoryWarsService.LeavingAsync
-  TerritoryWarsService.SiegeLeavingAsync
-  TerritoryWarsService.GloryLeavingAsync
-  TerritoryWarsService.CannonLeavingAsync
-  TerritoryWarsService.VehicleLeavingAsync
-  TerritoryWarsService.PlatformLeavingAsync
+  FactionWorldService.GloryLeavingAsync
+  WarMachineService.CannonLeavingAsync
+  WarMachineService.VehicleLeavingAsync
+  WarMachineService.PlatformLeavingAsync
+  SiegeService.SiegeLeavingAsync
   TerritoryEscortService.SceneLeavingAsync
   GuildLeagueService.LeavingAsync
   WorldCoreService.LeavingAsync
@@ -388,12 +388,10 @@ SceneService.Leaving (28)
 SceneService.LineSwitchChecks (1)
   WorldInteractionService.<.ctor> lambda
 SceneService.Loaded (25)
-  CombatService.SyncGuardianWheelAsync
-  CombatService.RefreshSkillParametersAsync
   DungeonService.LoadedAsync
   PronteraDefenseService.ApplyPrepBuffAsync
-  NewActivityService.OnTreasureSceneLoadedAsync
-  NewActivityService.ReloadConchesAsync
+  AdventureActivityService.OnTreasureSceneLoadedAsync
+  AdventureActivityService.ReloadConchesAsync
   TimedBattleService.LoadedAsync
   CasualBattleService.LoadedAsync
   FestivalService.LoadedAsync
@@ -404,10 +402,12 @@ SceneService.Loaded (25)
   AdventureGroupService.OnSceneLoadedAsync
   WildAfkService.<.ctor> lambda
   TerritoryWarsService.LoadedAsync
-  TerritoryWarsService.SiegeLoadedAsync
-  TerritoryWarsService.WorldLoadedAsync
+  FactionWorldService.WorldLoadedAsync
+  SiegeService.SiegeLoadedAsync
   TerritoryEscortService.SceneLoadedAsync
   GuildLeagueService.LoadedAsync
+  PetCombatService.SyncGuardianWheelAsync
+  SkillCastingService.RefreshSkillParametersAsync
   PetFollowerService.RefreshAsync
   TowerService.LoadedAsync
   CardEffects.RefreshAsync
@@ -420,16 +420,16 @@ SceneService.PublicLineOpened (2)
   MvpService.ActivateLine
   StallsService.ActivateLine
 SceneService.Resync (2)
-  NewActivityService.ReloadConchesAsync
+  AdventureActivityService.ReloadConchesAsync
   WorldEffectsService.ReplayAsync
 SeasonService.ScheduleChanged (1)
   NewActivityService.InvalidateAllSchedules
 SeasonTalentService.EffectsChanged (1)
-  CombatService.RefreshSkillParametersAsync
+  SkillCastingService.RefreshSkillParametersAsync
 SkillService.Learned (8)
-  CombatService.RefreshSkillParametersAsync
   CharacterService.RefreshStatsAsync
   TaskService.<.ctor> lambda
+  SkillCastingService.RefreshSkillParametersAsync
   CharacterService.NotifyCareerCapacityAsync
   PassiveSkills.StandingBuffsAsync
   RidingEffects.SyncAsync
@@ -440,7 +440,7 @@ TaskService.ExtraTasks (1)
 TaskService.GuildActivityJoined (0)
 TaskService.QuestDelivered (5)
   TaskService.AddFactionPoints
-  NewActivityService.OnExplorationQuestDelivered
+  AdventureActivityService.OnExplorationQuestDelivered
   AdventureGroupService.OnTaskDelivered
   SocialComposition.AchievementTaskDelivered
   TaskService.OnConnectDelivered
@@ -460,7 +460,7 @@ TerritoryWarsService.CampChanged (1)
 TerritoryWarsService.CrystalCollected (1)
   TaskService.OnFactionCrystalCollected
 TerritoryWarsService.SiegeSettled (3)
-  TerritoryWarsService.SiegeMachinesSettled
+  WarMachineService.SiegeMachinesSettled
   TaskService.OnSiegeSettled
   TerritoryComposition.RoyalCityJoined
 TerritoryWarsService.SiegeTracked (1)

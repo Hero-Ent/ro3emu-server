@@ -339,12 +339,12 @@ public sealed class DungeonCatalog(GameData data, WorldData worldData, MonsterSe
         step.Fight.Count > 0 && cannon.Shots > 0
         && step.Actors.Any(a => Interactions(a.NpcId).Contains(cannon.Interaction))
         && NPCInteractConfig.Get(data, cannon.Interaction) is { StatusId: > 0 and var status }
-        && GameplayStatusConfig.Get(data, status) is { StatusType: DungeonService.UpperCannonStatusType }
-        && GameplayStatusButtonConfig.Get(data, cannon.Fire) is { ButtonFuncType: DungeonService.SkillButton, Skill: > 0 and var skill }
+        && GameplayStatusConfig.Get(data, status) is { StatusType: ScriptedDungeonService.UpperCannonStatusType }
+        && GameplayStatusButtonConfig.Get(data, cannon.Fire) is { ButtonFuncType: ScriptedDungeonService.SkillButton, Skill: > 0 and var skill }
         && data.Row("SkillConfig", skill) != null
         && (cannon.Show == 0 || data.SkillTemplate(cannon.Show) != null) && cannon.Shown >= 0
-        && GameplayStatusButtonConfig.Get(data, cannon.Quit) is { ButtonFuncType: DungeonService.ActionButton, Action: { } quit }
-        && DungeonService.RunsQuitStatus(quit);
+        && GameplayStatusButtonConfig.Get(data, cannon.Quit) is { ButtonFuncType: ScriptedDungeonService.ActionButton, Action: { } quit }
+        && ScriptedDungeonService.RunsQuitStatus(quit);
 
     /// <summary>
     /// A scripted scene's steps (ReconstructedDungeons.Scripted): one wave without monsters per step. Every reference

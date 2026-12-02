@@ -17,11 +17,13 @@ internal static class GuildComposition
         services.AddSingleton<GuildStore>();
         services.AddSingleton<GuildHomeService>();
         services.AddSingleton<GuildCampfireService>();
+        services.AddSingleton<Game.Messaging.INpcInteractionHandler>(sp => sp.GetRequiredService<GuildCampfireService>());
         services.AddSingleton<GuildHuntingService>();
         services.AddSingleton<GuildChallengeStore>();
         services.AddSingleton<GuildChallengeService>();
         services.AddSingleton<DraculaWeddingService>();
         services.AddSingleton<GuildService>();
+        services.AddSingleton<GuildWartimeService>();
         services.AddSingleton<GuildVoiceService>();
         services.AddSingleton<AdventureGroupStore>();
         services.AddSingleton<AdventureGroupService>();
@@ -38,6 +40,7 @@ internal static class GuildComposition
 
     public static void WireGuildEvents(WebApplication app)
     {
+        app.Services.GetRequiredService<GuildService>().BindWartime(app.Services.GetRequiredService<GuildWartimeService>());
         app.Services.GetRequiredService<GuildHomeService>();
         app.Services.GetRequiredService<GuildCampfireService>();
         app.Services.GetRequiredService<GuildHuntingService>(); // boss kills, damage, home entry and the 5840 guard
@@ -95,6 +98,10 @@ internal static class GuildComposition
         var guildService = app.Services.GetRequiredService<GuildService>();
         var challenge = app.Services.GetRequiredService<GuildChallengeService>();
         var hunting = app.Services.GetRequiredService<GuildHuntingService>();
+        var league = app.Services.GetRequiredService<GuildLeagueService>();
+
+        gm.Register("league", "register | fill | status (Guild League test aid: register the current or next tournament now; "
+            + "fill your guild's elite roster now; show it)", league.GmAsync);
 
         gm.Register("guildchallenge", "open|close (test aid)", async (s, a) =>
         {

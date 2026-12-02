@@ -27,10 +27,10 @@ public sealed partial class LifeJobService
     /// Potion also stops at. (inferred) A balance past that cap stays as currency until spending makes room.
     /// </summary>
     private long EnergyRoom(GameSession s) =>
-        (Data.Config.PublicParams.Of(_data).VitalityExtraLimit ?? 5000) - s.Restrictions!.RestrictCount[VigorId].Count;
+        (Data.Config.PublicParams.Of(_data).VitalityExtraLimit ?? 5000) - s.Season.Restrictions!.RestrictCount[VigorId].Count;
 
     private bool EnergyPending(GameSession s) =>
-        s.Progress != null && s.LifeJob != null && s.Restrictions?.RestrictCount.ContainsKey(VigorId) == true
+        s.Progress != null && s.Season.LifeJob != null && s.Season.Restrictions?.RestrictCount.ContainsKey(VigorId) == true
         && EnergyRoom(s) > 0 && EnergyCurrencies().Any(id => s.Progress.Currency.GetValueOrDefault(id) > 0);
 
     /// <summary>CharacterService.StateChanged (any award, exchange or GM grant) and role entry.</summary>
@@ -48,7 +48,7 @@ public sealed partial class LifeJobService
     {
         using var gate = await CharacterService.Lock(s);
         if (!EnergyPending(s)) return;
-        var restrict = s.Restrictions!.Clone();
+        var restrict = s.Season.Restrictions!.Clone();
         var energy = restrict.RestrictCount[VigorId];
         long room = EnergyRoom(s);
         var cost = new List<(int Entry, long Count)>();
@@ -61,7 +61,7 @@ public sealed partial class LifeJobService
             room -= take;
         }
         if (cost.Count == 0) return;
-        await CommitAsync(s, "cd13c/life-energy-award", s.LifeJob!.Clone(), restrict, Copy(s.LifeRuntime), cost, [],
+        await CommitAsync(s, "cd13c/life-energy-award", s.Season.LifeJob!.Clone(), restrict, Copy(s.Season.LifeRuntime), cost, [],
             result: new { Credited = cost.Select(c => new { c.Entry, c.Count }).ToArray() });
     }
 }

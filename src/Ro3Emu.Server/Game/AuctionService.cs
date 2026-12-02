@@ -99,16 +99,16 @@ public sealed partial class AuctionService(AuctionStore store, RoleStore roles, 
                 .Evidence(new { Orders = pending.Select(p => new { p.Id, p.UnitPrice, p.Currency }).ToArray() }));
             roles.Commit(builder, "auction/login-prebuy");
         }
-        s.Auction = roles.LoadAuction(s.Role!.Id) is { } saved ? DBAuction.Parser.ParseFrom(saved) : new DBAuction();
-        await CharacterService.SyncAsync(s, Sync, s.Auction.Clone());
+        s.Social.Auction = roles.LoadAuction(s.Role!.Id) is { } saved ? DBAuction.Parser.ParseFrom(saved) : new DBAuction();
+        await CharacterService.SyncAsync(s, Sync, s.Social.Auction.Clone());
         var auto = store.OpenItems().Where(r => r.Owner == s.Role.Id && r.Auto && r.State == AuctionState.Bidding)
             .Select(r => r.Id).Concat(store.Prebuys().Where(p => p.Role == s.Role.Id).Select(p => p.RequestedId))
             .Distinct().ToArray();
         if (auto.Length > 0) await s.SendGameAsync(HasAuto, new HasAutoBiddingAuctionNtf { AuctionIds = { auto } });
     }
 
-    private GameSession? Online(long role) => sessions.All().FirstOrDefault(s => s.Role?.Id == role
-        && s.Attachment?.Cancelled != true && ReferenceEquals(s.Owner?.Attachment, s.Attachment));
+    private GameSession? Online(long role) => sessions.ByRole(role) is { } s
+        && s.Attachment?.Cancelled != true && ReferenceEquals(s.Owner?.Attachment, s.Attachment) ? s : null;
     private static DBAuction Personal(RoleStore roles, long role) =>
         roles.LoadAuction(role) is { } saved
             ? DBAuction.Parser.ParseFrom(saved) : new DBAuction();
@@ -117,7 +117,7 @@ public sealed partial class AuctionService(AuctionStore store, RoleStore roles, 
     {
         if (Online(role) is not { } s) return;
         var next = Personal(roles, role);
-        s.Auction = next;
+        s.Social.Auction = next;
         await CharacterService.SyncAsync(s, Sync, next.Clone());
     }
 

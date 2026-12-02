@@ -19,6 +19,6 @@ public sealed partial class SkillCombatTests
             && AOIAttrChange.Parser.ParseFrom(e.Body).ForbidInfo is { Data: { } data } && (data.Values[0] & 4) != 0);
         await Next(archer, CombatService.AoiAttrChange, AOIAttrChange.Parser,
             x => x.ForbidInfo?.Data != null && (x.ForbidInfo.Data.Values[0] & 4) == 0);
-        Assert.Equal(0, await Loop.InvokeAsync(() => Task.FromResult(Session("archer").CastWalkLock)));
+        Assert.Equal(0, await Loop.InvokeAsync(() => Task.FromResult(Session("archer").Combat.CastWalkLock)));
     }
 }

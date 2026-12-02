@@ -17,7 +17,7 @@ public sealed partial class DungeonService
     /// original behavior.
     /// </summary>
     public bool BelowMinimumAllowed(int count, GameSession leader) =>
-        count >= 1 && (_options.DungeonSoloEntry || count == 1 && leader.DungeonSoloMatch);
+        count >= 1 && (_options.DungeonSoloEntry || count == 1 && leader.Instances.DungeonSoloMatch);
 
     /// <summary>
     /// The 82637 vote has already finished. The normal dungeon owner allocates the room and performs

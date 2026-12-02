@@ -196,7 +196,7 @@ public sealed class LauncherController : IDisposable
 
     async Task PlayAsync()
     {
-        PostState("launching");
+        PostState(LauncherStateMachine.Launching);
         try
         {
             var start = await GameStarter.StartAsync(_layout.GameDirectory);

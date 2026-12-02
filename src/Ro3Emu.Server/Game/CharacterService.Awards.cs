@@ -61,7 +61,7 @@ public sealed partial class CharacterService
         byte[] previousDaily, byte[] nextDaily, DBTaskInfo? nextTasks = null, byte[]? expectedTasks = null, long questExp = 0)
     {
         using var held = await LockAsync(session);
-        if (session.Daily == null || !JsonSerializer.SerializeToUtf8Bytes(session.Daily).AsSpan().SequenceEqual(previousDaily)
+        if (session.Activities.Daily == null || !JsonSerializer.SerializeToUtf8Bytes(session.Activities.Daily).AsSpan().SequenceEqual(previousDaily)
             || expectedTasks != null && (session.Tasks == null || !session.Tasks.ToByteArray().AsSpan().SequenceEqual(expectedTasks)))
             return false;
         var before = JsonSerializer.Deserialize<DailyActivityService.DailyState>(previousDaily);
@@ -125,8 +125,8 @@ public sealed partial class CharacterService
             throw new ArgumentOutOfRangeException(nameof(manifestType));
         if ((expectedDaily == null) != (nextDaily == null)) throw new ArgumentException("Daily award requires before and after state");
         if (expectedTasks != null && deliveredTaskState == null) throw new ArgumentException("Task comparison requires next task state");
-        if (expectedDaily != null && (session.Daily == null
-                || !JsonSerializer.SerializeToUtf8Bytes(session.Daily).AsSpan().SequenceEqual(expectedDaily))) return false;
+        if (expectedDaily != null && (session.Activities.Daily == null
+                || !JsonSerializer.SerializeToUtf8Bytes(session.Activities.Daily).AsSpan().SequenceEqual(expectedDaily))) return false;
         if (expectedTasks != null && (session.Tasks == null || !session.Tasks.ToByteArray().AsSpan().SequenceEqual(expectedTasks))) return false;
         var nextTasks = deliveredTaskState == null ? null : DBTaskInfo.Parser.ParseFrom(deliveredTaskState);
         var nextRuntime = taskRuntimeState == null ? null : JsonSerializer.Deserialize<TaskRuntimeState>(taskRuntimeState)
@@ -257,11 +257,11 @@ public sealed partial class CharacterService
             session.Progress = staged;
             session.Items = items;
             if (nextTasks != null) session.Tasks = nextTasks;
-            if (nextRuntime != null) session.TaskRuntime = nextRuntime;
+            if (nextRuntime != null) session.Activities.TaskRuntime = nextRuntime;
             if (nextDailyState != null)
             {
-                session.Daily = nextDailyState;
-                session.DailyRows = DBDailyActivityInfo.Parser.ParseFrom(nextDailyState.Rows);
+                session.Activities.Daily = nextDailyState;
+                session.Activities.DailyRows = DBDailyActivityInfo.Parser.ParseFrom(nextDailyState.Rows);
             }
             cardSight?.Apply();
             committed?.Invoke();
@@ -342,9 +342,9 @@ public sealed partial class CharacterService
         }
         if (attachment?.Cancelled == true || !ReferenceEquals(session.Attachment, attachment)) return true;
         if (ownedAward?.CommandKind is "cd13e/grant" or "cd13e/gm-grant")
-            foreach (var item in received.Where(i => i.Guid > 0 && items.Contains(i))) session.NewItems.Add(item.Guid);
+            foreach (var item in received.Where(i => i.Guid > 0 && items.Contains(i))) session.Profile.NewItems.Add(item.Guid);
         else
-            foreach (var item in items.Where(i => i.Guid > 0 && !oldItemGuids.Contains(i.Guid))) session.NewItems.Add(item.Guid);
+            foreach (var item in items.Where(i => i.Guid > 0 && !oldItemGuids.Contains(i.Guid))) session.Profile.NewItems.Add(item.Guid);
         if (expense.Count > 0 || plan.Grants.Any(g => g.Entry is not (BaseExpItem or JobExpItem))) await SyncItemsAsync(session);
         if (baseExp > 0 || jobExp > 0)
         {
@@ -373,7 +373,7 @@ public sealed partial class CharacterService
         return true;
     }
 
-    private void ApplyExp(RoleProgress p, long baseExp, long jobExp)
+    internal void ApplyExp(RoleProgress p, long baseExp, long jobExp)
     {
         p.Exp = checked(p.Exp + baseExp);
         for (long need; p.Level < MaxLevel && (need = BaseExpNeed(p.Level)) > 0 && p.Exp >= need;)
@@ -399,7 +399,7 @@ public sealed partial class CharacterService
         if (p.JobLevel >= maxJob) p.JobExp = Math.Min(p.JobExp, Math.Max(0, JobExpNeed(p.Career, p.JobLevel)));
     }
 
-    private void AddVirtualReward(Romsg.GetRewardNotify notification, int entry, long amount)
+    internal void AddVirtualReward(Romsg.GetRewardNotify notification, int entry, long amount)
     {
         while (amount > 0)
         {
@@ -409,9 +409,9 @@ public sealed partial class CharacterService
         }
     }
 
-    private bool IsCurrency(int entry) => data.Row("ItemConfig", entry) is { } row && GameData.Int(row, "_iType") == ItemTypeCurrency;
+    internal bool IsCurrency(int entry) => data.Row("ItemConfig", entry) is { } row && GameData.Int(row, "_iType") == ItemTypeCurrency;
 
-    private static RoleProgress CloneProgress(RoleProgress source)
+    internal static RoleProgress CloneProgress(RoleProgress source)
     {
         var result = new RoleProgress
         {
@@ -426,7 +426,7 @@ public sealed partial class CharacterService
         return result;
     }
 
-    private static void CopyProgress(RoleProgress target, RoleProgress source)
+    internal static void CopyProgress(RoleProgress target, RoleProgress source)
     {
         target.SourceRevision = source.SourceRevision;
         target.Career = source.Career; target.Level = source.Level; target.JobLevel = source.JobLevel;
@@ -439,7 +439,7 @@ public sealed partial class CharacterService
         target.SkillBar.Clear(); foreach (var (key, value) in source.SkillBar) target.SkillBar[key] = value;
     }
 
-    private static void CopyItem(InvItem target, InvItem source)
+    internal static void CopyItem(InvItem target, InvItem source)
     {
         target.Entry = source.Entry; target.Stack = source.Stack; target.Pack = source.Pack;
         target.Sort = source.Sort; target.Grid = source.Grid; target.IsLocked = source.IsLocked;
@@ -449,7 +449,7 @@ public sealed partial class CharacterService
     }
 
     /// <summary>Adds to the state and the database only; returns the instances that changed (new or restacked).</summary>
-    private List<InvItem> AddItemCore(GameSession session, int entry, int count, out bool currency,
+    internal List<InvItem> AddItemCore(GameSession session, int entry, int count, out bool currency,
         bool persist = true, bool notifyItemGained = true, int bind = 0)
     {
         var changed = new List<InvItem>();
@@ -498,7 +498,7 @@ public sealed partial class CharacterService
     }
 
     /// <summary>(inferred) Plain rewards stack only onto plain, unlocked instances with the same permanent binding.</summary>
-    private static bool CanStackGrant(InvItem item, int entry, int limit, int bind, long bindExpire = 0) =>
+    internal static bool CanStackGrant(InvItem item, int entry, int limit, int bind, long bindExpire = 0) =>
         item.Grid == 0 && !item.IsLocked && item.Entry == entry && item.Stack < limit
         && (item.Attrs?.Count ?? 0) == 0 && (item.StringAttrs?.Count ?? 0) == 0 && item.Enchantments.Count == 0
         && item.BindType == bind && item.BindExpire == bindExpire;

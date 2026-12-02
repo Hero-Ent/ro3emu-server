@@ -104,7 +104,7 @@ public sealed partial class DungeonTests
                     var hit = await Next(alice, CombatService.SkillHit, SkillHitInfo.Parser, h => h.SkillId == 5353001);
                     Assert.Equal(6120103, hit.ShowPoint); // the blast where it lands
                     // The cannon's number, about 9.9 million (the official video's), though three hits still sink a ship.
-                    Assert.InRange(Assert.Single(hit.Dsts).Damage, 9_920_000 - CombatService.TurretShownSpread, 9_920_000 + CombatService.TurretShownSpread);
+                    Assert.InRange(Assert.Single(hit.Dsts).Damage, 9_920_000 - SkillCastingService.TurretShownSpread, 9_920_000 + SkillCastingService.TurretShownSpread);
                     // One ball for the shot, whatever else stands near the ship.
                     Assert.Single(alice.Inbox.Snapshot(), e => e.IsGame(CombatService.SkillBullet));
                 }
@@ -234,10 +234,10 @@ public sealed partial class DungeonTests
             "the jump lands at point 21, the top of the passage");
         // The slide (LC_Movement_Controller_Slide): the locked view, its camera and speeds, then the state.
         var slide = await Next(alice, WorldCoreService.CustomChange, CustomDataChange.Parser,
-            c => c.CustomDatas.Any(d => d.Id == DungeonService.SlideStateData && d.CustomParam.LongParam == 1));
-        Assert.Equal([DungeonService.SlideViewModeData, DungeonService.SlideCameraData, DungeonService.SlideSpeedData,
-            DungeonService.SlideStateData], slide.CustomDatas.Select(d => d.Id));
-        Assert.Equal([1000L, 3200L], slide.CustomDatas.Single(d => d.Id == DungeonService.SlideSpeedData).CustomParam.ListLongParam);
+            c => c.CustomDatas.Any(d => d.Id == ScriptedDungeonService.SlideStateData && d.CustomParam.LongParam == 1));
+        Assert.Equal([ScriptedDungeonService.SlideViewModeData, ScriptedDungeonService.SlideCameraData, ScriptedDungeonService.SlideSpeedData,
+            ScriptedDungeonService.SlideStateData], slide.CustomDatas.Select(d => d.Id));
+        Assert.Equal([1000L, 3200L], slide.CustomDatas.Single(d => d.Id == ScriptedDungeonService.SlideSpeedData).CustomParam.ListLongParam);
         await ActorsIn(alice, 0); // nothing is shown now
 
         // The bottom of the passage: the walk report there ends the slide (and the fall moves the player on at once).
@@ -245,7 +245,7 @@ public sealed partial class DungeonTests
         await Beside(alice, end.X - 1.5f, end.Y, end.Z);
         await alice.SendGameAsync(MsgId.Walk, new WalkReq { Pos = new Vec3 { X = end.X, Y = end.Y, Z = end.Z }, BStop = true, SpeedRate = 1 });
         await Next(alice, WorldCoreService.CustomChange, CustomDataChange.Parser,
-            c => c.CustomDatas.Any(d => d.Id == DungeonService.SlideStateData && d.CustomParam.LongParam == 0));
+            c => c.CustomDatas.Any(d => d.Id == ScriptedDungeonService.SlideStateData && d.CustomParam.LongParam == 0));
         // ... and falls into the hole, down to the final drop position 27 (MainStory_Falldown).
         var fall = await Next(alice, GameAoiSink.MovementChange, MovementChangeNtf.Parser,
             m => m.Uid == Session(alice).Role!.Id && m.TransType == MovementTransitionType.MoveTransFallDown);
@@ -555,7 +555,7 @@ public sealed partial class DungeonTests
         await Stage(alice, 1, quest: 1);
         var round1 = await ActorsIn(alice, 8);
         Task<SystemBoardCastMsgNtf> Says(int chat) => Next(alice, 1022, SystemBoardCastMsgNtf.Parser, m => m.ChatId == chat);
-        Task<BuffUpdateNotify> Shows(IEnumerable<DungeonService.SceneActorUnit> shown, long point, int buff) =>
+        Task<BuffUpdateNotify> Shows(IEnumerable<SceneActorUnit> shown, long point, int buff) =>
             Next(alice, BuffService.BuffUpdate, BuffUpdateNotify.Parser, n => n.Buffs.Any(b => b.ConfigId == buff)
                 && n.UnitId == shown.Single(a => a.NpcId == 400138 && a.Point == point).Uid);
 
@@ -721,15 +721,15 @@ public sealed partial class DungeonTests
     }
 
     /// <summary>The scene actors shown, once exactly <paramref name="count"/> of them match.</summary>
-    private Task<IReadOnlyList<DungeonService.SceneActorUnit>> ActorsIn(BotClient bot, int count,
-        Func<DungeonService.SceneActorUnit, bool>? match = null) =>
+    private Task<IReadOnlyList<SceneActorUnit>> ActorsIn(BotClient bot, int count,
+        Func<SceneActorUnit, bool>? match = null) =>
         ActorsWhen(bot, shown => shown.Count(a => match == null || match(a)) == count, match);
 
     /// <summary>The scene actors shown (those matching), once the room's whole set satisfies <paramref name="ready"/>.</summary>
-    private async Task<IReadOnlyList<DungeonService.SceneActorUnit>> ActorsWhen(BotClient bot,
-        Func<IReadOnlyList<DungeonService.SceneActorUnit>, bool> ready, Func<DungeonService.SceneActorUnit, bool>? match = null)
+    private async Task<IReadOnlyList<SceneActorUnit>> ActorsWhen(BotClient bot,
+        Func<IReadOnlyList<SceneActorUnit>, bool> ready, Func<SceneActorUnit, bool>? match = null)
     {
-        DungeonService.SceneActorUnit[] shown = [];
+        SceneActorUnit[] shown = [];
         for (int i = 0; i < 150; i++)
         {
             shown = await Service<GameLoop>().InvokeAsync(() => Task.FromResult(
@@ -740,7 +740,7 @@ public sealed partial class DungeonTests
         throw new TimeoutException($"The scene actors did not reach the expected state; shown: {string.Join(", ", shown.Select(a => $"{a.NpcId}@{a.Point}[{string.Join('/', a.Buffs.Select(b => b.ConfigId))}]"))}");
     }
 
-    private static async Task<int> Interact(BotClient bot, DungeonService.SceneActorUnit actor, int interaction)
+    private static async Task<int> Interact(BotClient bot, SceneActorUnit actor, int interaction)
     {
         await bot.SendGameAsync(SceneService.NpcInteraction, new NpcInteractionReq
         {
