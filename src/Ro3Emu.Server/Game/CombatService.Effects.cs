@@ -55,6 +55,9 @@ public sealed partial class CombatService
     private sealed record Impact(int Branch, int? Split, bool First, bool SelfEffects, bool AtCaster, bool NoDamage = false, bool Detached = false,
         MonsterUnit? Forced = null);
 
+    /// <summary>SkillConfig._kScriptLogic of a flying mount's take-off/landing (both pairs share these two scripts).</summary>
+    private const string FlightTakeOffScript = "normal_leisuremount_upper", FlightLandingScript = "normal_leisuremount_below";
+
     private async Task ResolveCastAsync(GameSession s, ActiveSkillCast action, Impact? impact = null)
     {
         var row = action.Row;
@@ -72,6 +75,8 @@ public sealed partial class CombatService
                 await OwnSkillLanded(s, row);
                 return;
             }
+            // A flying mount's take-off/landing only moves its rider; their enemy-selector templates hit nobody.
+            if (Script(row) is FlightTakeOffScript or FlightLandingScript) { await MountFlightSwitchAsync(s, action); return; }
             if (IsResurrection(row))
             {
                 var target = FindPlayer(s, action.Request.TargetId, dead: true);
@@ -156,6 +161,21 @@ public sealed partial class CombatService
             at = next.Pos.Clone();
             await ApplyEffectsAsync(s, action, at, impact: new Impact(branch, null, First: false, SelfEffects: false, AtCaster: false, Detached: true, Forced: next));
         }
+    }
+
+    /// <summary>
+    /// The take-off/landing (<see cref="MountFlightSwitch"/>) starts its _kLogicData[1] ms after the cast's action began
+    /// (0 for the balloon's pair, 1133 ms for the dragon's take-off, which climbs only after its Takeoff animation has
+    /// begun), and only while that cast still runs.
+    /// </summary>
+    private async Task MountFlightSwitchAsync(GameSession s, ActiveSkillCast action)
+    {
+        if (MountFlightSwitch is not { } flight) return;
+        long delay = new SkillConfig(action.Row).LogicData is [_, var after, ..] ? Math.Max(0, after) : 0;
+        long wait = action.StartMs + action.ChantMs + delay - Now;
+        var (skill, aimed) = (action.Request.SkillId, action.Request.TargetPos?.Clone());
+        if (wait <= 0) { await flight(s, skill, aimed); return; }
+        ScheduleRuntime(action.WorldScene, TimeSpan.FromMilliseconds(wait), () => Live(s, action) ? flight(s, skill, aimed) : Task.CompletedTask);
     }
 
     /// <summary>Chain Lightning: "the designated ST enemy ... and up to ${3} Other enemies within ${2} meters of the target". Its _kRange is [0].</summary>
@@ -280,8 +300,27 @@ public sealed partial class CombatService
         bool Allowed(MonsterUnit m) => (mechanic is not { ExcludeTarget: true } || m.Uid != action.Request.TargetId) // "2 other enemies near the target"
             && (mechanic is not { } only || (only.OnlyRaces.Count == 0 && only.OnlyElements.Count == 0)
                 || only.OnlyRaces.Contains(m.Template.Race) || only.OnlyElements.Contains(m.Template.Element));
-        return [.. _world.Map(s.WorldScene).Units.OfType<MonsterUnit>().Where(m => m.Hp > 0 && CanHitMonster(s, m) && Relation(row, false, race: m.Template.Race) && Allowed(m) && InShape(m))
+        var map = _world.Map(s.WorldScene);
+        // Only the units near the area are tested (a field map holds ~1500 and every area hit tested them all); the
+        // bound holds every shape InShape accepts, so the result is the same set in the same order. A Hero Saga mechanic
+        // shape (rect length, circle, fan, offset) gets its own bound.
+        float bound = radiusOverride ?? (mechanic != null
+            ? Math.Max(radius, rect is var (boundLength, boundWidth) ? Math.Max(boundLength, boundWidth) : 0) + MathF.Abs(mechanic.Offset) + 1
+            : AreaBound(row));
+        IEnumerable<WorldUnit> candidates = Script(row) is "yingliu" or "yingliuS1" ? map.Units
+            : map.Near(center.X, center.Z, bound + MapInstance.CellSize);
+        return [.. candidates.OfType<MonsterUnit>().Where(m => m.Hp > 0 && CanHitMonster(s, m) && Relation(row, false, race: m.Template.Race) && Allowed(m) && InShape(m))
             .OrderBy(m => Distance(center, m.Pos)).ThenBy(m => m.Uid).Take(max)];
+    }
+
+    /// <summary>A radius around the area's center that holds every shape <see cref="SkillAreaContains"/> accepts: the
+    /// range, twice the largest of its width and offsets, and the default 3 m width. A filter only, never a rule.</summary>
+    private static float AreaBound(JsonElement row)
+    {
+        var range = new SkillConfig(row).Range;
+        double radius = (range.Length > 0 ? range[0] : 300) / 100.0;
+        double extra = Math.Max(range.ElementAtOrDefault(1), Math.Max(range.ElementAtOrDefault(3), range.ElementAtOrDefault(4))) / 100.0;
+        return (float)(radius + 2 * extra + 3);
     }
 
     /// <summary>The monsters a cast's own row covers now, nearest its point first.</summary>
@@ -291,6 +330,7 @@ public sealed partial class CombatService
     private async Task ApplyEffectsAsync(GameSession s, ActiveSkillCast action, Vec3 center, SkillObject? field = null, Impact? impact = null,
         IReadOnlyList<MonsterUnit>? chosenTargets = null, IReadOnlyList<GameSession>? chosenAllies = null)
     {
+        _character.ReuseStatsInThisWork(s);
         if (s.Dead || s.Role?.Id != action.OwnerId || s.WorldScene != action.WorldScene || s.SceneLoading
             || s.SceneGeneration != action.SceneGeneration || field?.Removing == true
             || !ReferenceEquals(s.Attachment, action.Attachment) || action.Attachment?.Cancelled == true
@@ -577,7 +617,11 @@ public sealed partial class CombatService
                 var sourceViewers = CurrentCaster() ? _world.Viewers(s).Append(s) : [];
                 var hitViewers = processed.SelectMany(t => t.Viewers).Concat(sourceViewers).Distinct().ToArray();
                 await SendHitBulletsAsync(hitViewers, row, hit, castingRole.Id, action.Turret, processed);
-                foreach (var viewer in hitViewers) await viewer.SendGameAsync(SkillHit, hit);
+                if (hitViewers.Length > 0)
+                {
+                    var preparedHit = new PreparedMessage(SkillHit, hit);
+                    foreach (var viewer in hitViewers) await viewer.SendPreparedAsync(preparedHit);
+                }
                 if (doubles.Count > 0)
                 {
                     // The Double Attack hit: the same swing's message again, its own number in the basic attack's font.
@@ -1007,16 +1051,14 @@ public sealed partial class CombatService
         // The rest of the show plays where the charge ended: a stop reported there is no walk that interrupts the cast.
         if (move.Kind is DisplaceKind.CasterToTarget or DisplaceKind.CasterToPoint) action.Origin = end.Clone();
         var start = s.Position.Clone();
+        int ms = move.Ms > 0 ? move.Ms : action.ActionMs;
         await ToPlayerAndViewersAsync(s, SkillMove, new SkillStartMoveNotify
         {
             EntityID = (ulong)s.Role!.Id, StartPos = start, EndPos = end, SkillConfigId = action.Request.SkillId,
-            EffectId = move.EffectId, StartTimestampMs = Now, MoveType = 1, Face = action.Request.Face,
-            MoveTimeMs = move.Ms > 0 ? move.Ms : action.ActionMs,
+            EffectId = move.EffectId, StartTimestampMs = Now, MoveType = 1, Face = action.Request.Face, MoveTimeMs = ms,
         });
         // MoveAsync updates persistent position and AOI membership from the same authoritative destination.
-        s.PreviousPosition = start;
-        s.Position = end;
-        s.SkillMovedUntilMs = Now + (move.Ms > 0 ? move.Ms : action.ActionMs);
+        s.CarryBySkill(start, end, Now, ms);
         s.LastWalkUtc = DateTime.UtcNow; // the dash ends the walk it interrupted (GameSession.WalkReportLag)
         s.Walking = false;
         await _world.MoveAsync(s, new WalkReq { Pos = end, Dir = s.Face, Face = s.Face, BStop = true }, forceTeleport: true);
@@ -1044,7 +1086,7 @@ public sealed partial class CombatService
         {
             if (role == null || !ReferenceEquals(s.Role, role) || s.WorldScene != scene || s.SceneGeneration != generation || s.SceneLoading || s.Dead) return;
             if (s.Walking) return; // already walking on from wherever it is
-            // Walks that arrive during the move are dropped (SkillMovedUntilMs, upstream #427), so the server normally stands at the
+            // Walks that predate the move are dropped (SkillCarry), so the server normally stands at the
             // end and the client's perform agent has carried the unit there: nothing to send. A stale position sync that still
             // pulled the server back is corrected, and the controlled unit pinned at the move's end (0845ec85).
             bool drifted = Distance(s.Position, at) > 0.05f;
@@ -1087,7 +1129,7 @@ public sealed partial class CombatService
         });
         s.PreviousPosition = start;
         s.Position = end;
-        s.SkillMovedUntilMs = Now + (ms > 0 ? ms : 200); // the client's walks meanwhile are dropped (RoleSessionService.WalkAsync)
+        s.CarryBySkill(start, end, Now, ms > 0 ? ms : 200); // walks that predate the dash are dropped (RoleSessionService.WalkAsync)
         await _world.MoveAsync(s, new WalkReq { Pos = end, Dir = s.Face, Face = s.Face, BStop = true }, forceTeleport: true);
         ConfirmSkillMoveEnd(s, end, ms > 0 ? ms : 200);
     }
@@ -1194,9 +1236,7 @@ public sealed partial class CombatService
             EntityID = (ulong)role.Id, StartPos = start, EndPos = end, SkillConfigId = skillId, EffectId = effectId,
             MoveType = 2, StartTimestampMs = Now, Face = p.Face, MoveTimeMs = Math.Max(1, ms),
         });
-        p.PreviousPosition = start;
-        p.Position = end;
-        p.SkillMovedUntilMs = Now + Math.Max(1, ms);
+        p.CarryBySkill(start, end, Now, ms);
         p.Walking = false;
         await _world.MoveAsync(p, new WalkReq { Pos = end, Dir = p.Face, Face = p.Face, BStop = true }, forceTeleport: true);
     }

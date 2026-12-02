@@ -47,6 +47,9 @@ public sealed partial class SkillService
     public Func<GameSession, int, bool>? QueueEligibility { get; set; }
     /// <summary>Ordinary pet guardian projection; LC_System_Skill consumes whellSkills[SkillWheelPet].</summary>
     internal Func<GameSession, SkillWheelSlot?>? PetWheel { get; set; }
+    /// <summary>A flying mount's take-off/landing pair; JoyStickSkillNormalMixin shows them from
+    /// whellSkills[SkillWheelMount1/2] only, so without this the HUD never offers the buttons.</summary>
+    internal Func<GameSession, (SkillWheelSlot Up, SkillWheelSlot Down)?>? MountFlyWheel { get; set; }
 
     public SkillService(GameData data, CharacterService character, RoleStore roles, ILogger<SkillService> log)
     {
@@ -75,7 +78,15 @@ public sealed partial class SkillService
     /// The career's normal attack: JobConfig._kSkillNormalID (a row id). (inferred) The Magician careers name 1200001, which has
     /// no SkillConfig row; those take their unarmed JobAttackConfig row, the career's or the nearest parent's.
     /// </summary>
-    public int NormalAttack(int career)
+    public int NormalAttack(int career) => _normalAttacks.GetOrAdd(career, FindNormalAttack);
+
+    // Level() asks for the career's attack group on every passive of every stat sheet; both are fixed per career.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, int> _normalAttacks = new(), _attackGroups = new();
+
+    private int AttackGroup(int career) => _attackGroups.GetOrAdd(career, c =>
+        _data.Row("SkillConfig", NormalAttack(c)) is { } atk ? (int)GameData.Int(atk, "_iSkillID") : -1);
+
+    private int FindNormalAttack(int career)
     {
         int named = _data.Row("JobConfig", career) is { } job && job.TryGetProperty("_kSkillNormalID", out var n) && n.ValueKind == JsonValueKind.Array && n.GetArrayLength() > 0
             ? n[0].GetInt32() : 1000001;
@@ -219,9 +230,7 @@ public sealed partial class SkillService
     public int Level(RoleProgress p, int group)
     {
         int initial = InTree(p.Career, group) ? Initial(p, group) : 0;
-        if (_data.Row("SkillConfig", NormalAttack(p.Career)) is { } atk && GameData.Int(atk, "_iSkillID") == group
-            || WeaponAttackGroups(p.Career).Contains(group))
-            initial = Math.Max(1, initial);
+        if (AttackGroup(p.Career) == group || WeaponAttackGroups(p.Career).Contains(group)) initial = Math.Max(1, initial);
         if (TreeAttackGroups(p.Career).Contains(group)) initial = Math.Max(1, initial);
         if (group > 0 && group == QueueGroup(p.Career)) initial = Math.Max(1, initial); // everyone has the Lineup button
         int saved = Math.Max(p.Skills.GetValueOrDefault(group), p.GrantedSkills.GetValueOrDefault(group));
@@ -515,6 +524,11 @@ public sealed partial class SkillService
         }
         if (PetWheel?.Invoke(session) is { } pet)
             state.SkillWheel.WhellSkills[(int)SkillWheelSlotType.SkillWheelPet] = pet;
+        if (MountFlyWheel?.Invoke(session) is { } fly)
+        {
+            state.SkillWheel.WhellSkills[(int)SkillWheelSlotType.SkillWheelMount1] = fly.Up;
+            state.SkillWheel.WhellSkills[(int)SkillWheelSlotType.SkillWheelMount2] = fly.Down;
+        }
         state.OriginSkillWheel = state.SkillWheel.Clone();
         return state;
     }

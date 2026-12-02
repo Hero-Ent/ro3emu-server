@@ -324,8 +324,9 @@ public sealed partial class DungeonTests
         var bobo = Assert.Single(await ActorsWhen(alice, shown => shown.Count == 1 && shown[0].Buffs.Count > 0));
         Assert.Equal(5300041, bobo.NpcId);
         Assert.Equal([5301401], bobo.Buffs.Select(b => b.ConfigId));
-        var seen = alice.Inbox.Snapshot().Where(e => e.IsGame(GameAoiSink.SyncAoiView))
-            .SelectMany(e => AoIViewChangeData.Parser.ParseFrom(e.Body).Bases).Last(b => b.Uuid == (ulong)bobo.Uid);
+        // AOI dispatch is serialized per map now: the view that shows him may come a moment after the server has him.
+        var seen = (await Next(alice, GameAoiSink.SyncAoiView, AoIViewChangeData.Parser, v => v.Bases.Any(b => b.Uuid == (ulong)bobo.Uid && b.BuffData != null)))
+            .Bases.Last(b => b.Uuid == (ulong)bobo.Uid);
         Assert.Equal((5300041UL, 1, 5301401), (seen.EntityTemplateID, seen.EntityType, seen.BuffData.AddBuffs.Single().ConfigId));
         Assert.Equal(22, seen.AnimationInfo[1]); // he lies on the ground: Idle (1) is IdleLie (22) until he is helped up
 

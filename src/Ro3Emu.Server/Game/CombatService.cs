@@ -299,11 +299,19 @@ public sealed partial class CombatService : IGameTicker
     public Func<GameSession, JsonElement, Task>? OwnSkillLanded { get; set; }
 
     /// <summary>
-    /// Runs once a player's own cast is accepted, before its timeline starts, and returns the milliseconds that cast must
-    /// wait. MountService gets a system-mount rider off first (the client holds a skill until the unit is off one,
-    /// LC_State_Unit_Skill.InitSkillState), so the dismount plays and the hit follows. The cast is never refused.
+    /// Run in order once a player's own cast is accepted, before its timeline starts; each returns the milliseconds that
+    /// cast must additionally wait. MountService gets a system-mount rider off first (the client holds a skill until the
+    /// unit is off one, LC_State_Unit_Skill.InitSkillState), so the dismount plays and the hit follows; it
+    /// lets either flight switch keep the ride. The cast is never refused here.
     /// </summary>
-    public Func<GameSession, Task<int>>? BeforeCast { get; set; }
+    public List<Func<GameSession, int, Task<int>>> BeforeCast { get; } = [];
+
+    /// <summary>
+    /// A flying mount's take-off or landing (_kScriptLogic normal_leisuremount_upper/_below) as it lands: the skill id and
+    /// the point the client aimed it at (LC_MountComponent._injectSkillPos). WorldCoreService starts or ends the flight
+    /// and moves the rider there; the cast hits nobody.
+    /// </summary>
+    public Func<GameSession, int, Vec3?, Task>? MountFlightSwitch { get; set; }
 
     /// <summary>
     /// Skills a player may cast without learning them, resolved like any other (a war vehicle seat's skills,
@@ -629,9 +637,19 @@ public sealed partial class CombatService : IGameTicker
         foreach (var handler in TowerPetDied) await handler(pet);
     }
 
+    /// <summary>
+    /// A rider in mount flight (WorldState.Flying, eObjectStateFly) is out of every monster's reach: monsters do not take
+    /// it as a target, drop it when it takes off, and their swings, skills and boss areas pass it by (inferred: the
+    /// client gives monsters no rule for flyers, but stops its own player's auto attack the moment it flies,
+    /// LC_Actor_AutoAttack._unitFlyStateChange, and a monster's reach is measured on the ground, so a flyer far above it
+    /// was hit as if it stood beside it).
+    /// </summary>
+    internal static bool Airborne(GameSession p) => p.WorldState.Flying;
+
     private async Task MonsterAttackAsync(MonsterUnit m, GameSession p)
     {
-        if (m.Dead || m.Hp <= 0 || _buffs.UnitForbidden(m, ForbiddenState.NormalAttack) || Stealthed(p) || !_buffs.CanSeePosition(m, p.Position)) return;
+        if (m.Dead || m.Hp <= 0 || _buffs.UnitForbidden(m, ForbiddenState.NormalAttack) || Stealthed(p) || Airborne(p)
+            || !_buffs.CanSeePosition(m, p.Position)) return;
         var targetRole = p.Role;
         if (targetRole == null) return;
         long targetScene = p.WorldScene;
@@ -1182,6 +1200,7 @@ public sealed partial class CombatService : IGameTicker
                 }
                 else if (SwingPlayedOut(s.SkillCast, now) && EffectiveSkillRow(s, a.SkillId) is { } row && MonsterService.Distance(a.Target, s) <= Range(row) + a.Target.Template.DamageRadius + 1.5f)
                 {
+                    _character.ReuseStatsInThisWork(s);
                     a.NextSwingMs = NextSwing(a.NextSwingMs, now, SkillMs(s, row));
                     _loop.TrackRuntimeDetached("combat swing", () => SwingAsync(s, a.Target, a.SkillId, ++_sessionIds));
                 }
@@ -1243,10 +1262,10 @@ public sealed partial class CombatService : IGameTicker
 
     private async Task ToPlayerAndViewersAsync(GameSession p, uint msgId, IMessage body)
     {
-        await p.SendGameAsync(msgId, body);
         var viewers = _world.Viewers(p);
-        if (viewers.Count == 0) return;
+        if (viewers.Count == 0) { await p.SendGameAsync(msgId, body); return; }
         var prepared = new PreparedMessage(msgId, body);
+        await p.SendPreparedAsync(prepared);
         foreach (var viewer in viewers) await viewer.SendPreparedAsync(prepared);
     }
 }

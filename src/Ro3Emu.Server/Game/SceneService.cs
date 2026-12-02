@@ -33,7 +33,6 @@ public sealed partial class SceneService(IOptions<ServerOptions> options, World 
     /// one, so an equal bound let the server win on a slow device (a 31 s load on the PC's Android emulator stayed at 95%
     /// for good). This is a backstop for a client that never answers, three times the client's own timeout.
     /// </summary>
-    public const int LoadDeadlineSeconds = 90;
 
     /// <summary>Dungeon owners clean up on every exit and start combat only after the loaded-scene handshake.</summary>
     public List<Func<GameSession, Task>> Leaving { get; } = [];
@@ -146,7 +145,7 @@ public sealed partial class SceneService(IOptions<ServerOptions> options, World 
             throw;
         }
         var destination = reservation?.Map ?? RuntimeMapKey.Private(scene, instanceId);
-        var handoff = new SceneHandoff(++s.SceneGeneration, destination, clock.GetUtcNow().AddSeconds(LoadDeadlineSeconds), reservation)
+        var handoff = new SceneHandoff(++s.SceneGeneration, destination, clock.GetUtcNow().AddSeconds(LoadTimeoutSeconds), reservation)
         { AdmissionValid = transfer?.Valid };
         s.Handoff = handoff;
         bool CurrentTransfer() => s.Handoff == handoff && !s.SceneRecoveryRequired
@@ -490,6 +489,8 @@ public sealed partial class SceneService(IOptions<ServerOptions> options, World 
         sceneEntry != 0 && data.Table("PublicParamConfig").TryGetValue("NoviceDungeonReverseDungeonID", out var id)
         && Data.GameData.Number(id) == sceneEntry;
 
+    internal Func<GameSession, Task>? AfterTeleport { get; set; }
+
     /// <summary>
     /// Same-map teleport of the local player (MOVEMENT_CHANGE), then the watchers are told. (proven) The client applies
     /// transType 2 ForceTeleport to its controlled unit only when that unit does not move on surfaces
@@ -514,6 +515,7 @@ public sealed partial class SceneService(IOptions<ServerOptions> options, World 
         s.LastWalkUtc = DateTime.UtcNow;
         s.Walking = false;
         await world.MoveAsync(s, new WalkReq { Pos = pos, Face = at.Face, BStop = true, SpeedRate = 1 }, forceTeleport: true);
+        if (AfterTeleport != null) await AfterTeleport(s);
     }
 
     /// <summary>Set by TerritoryWarsService: whether a walk from a point to another crosses an air wall its dungeon has

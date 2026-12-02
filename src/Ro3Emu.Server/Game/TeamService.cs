@@ -87,6 +87,29 @@ public sealed partial class TeamService(SessionRegistry sessions, CharacterServi
         return ExpBuff[Math.Clamp(sameMap, 1, ExpBuff.Length) - 1];
     }
 
+    /// <summary>The killer's party members on the killer's map line, online, alive and not loading a scene (PartyExpShare).</summary>
+    internal List<GameSession> SameMapMembers(GameSession killer)
+    {
+        if (killer.Role is not { } role || !_byMember.TryGetValue(role.Id, out var team)) return [];
+        return [.. team.Members.Where(m => m != role.Id).Select(Session).OfType<GameSession>()
+            .Where(s => s.WorldScene == killer.WorldScene && s.Progress != null && !s.Dead && !s.SceneLoading
+                && s.Attachment?.Cancelled != true)];
+    }
+
+    /// <summary>
+    /// Party item drop rate for a kill (‱): PublicParamConfig.TeamDropBuffWeights per member beyond the first on the same
+    /// map, the drop half of the party tip (Localization 24113-24116 via TeamBuffInfo: "2-player Party: ... Item drop rate
+    /// increased by 30%" up to 120% for five). That the rate scales each drop slot's chance is (inferred).
+    /// </summary>
+    public int DropBonus(GameSession killer)
+    {
+        if (killer.Role is not { } role || !_byMember.TryGetValue(role.Id, out var team)) return 10000;
+        int sameMap = team.Members.Count(m => Session(m) is { } s && s.WorldScene == killer.WorldScene);
+        long perMember = _data.Table("PublicParamConfig").TryGetValue("TeamDropBuffWeights", out var weight)
+            ? (long)(GameData.Number(weight) ?? 0) : 0;
+        return (int)Math.Clamp(10000 + perMember * (Math.Clamp(sameMap, 1, ExpBuff.Length) - 1), 10000, 100000);
+    }
+
     /// <summary>After a party's roster or a member's card (career, online state) changed, with the roles it concerns: the
     /// members and one who left (PassiveSkills: Union).</summary>
     internal List<Func<IReadOnlyList<long>, Task>> RosterChanged { get; } = [];
@@ -423,6 +446,7 @@ public sealed partial class TeamService(SessionRegistry sessions, CharacterServi
         var battle = new TeamMemberBattleInfo { Pos = new Vec3(), MaxHpValue = 1, MaxMpValue = 1 };
         if (s?.Progress != null)
         {
+            _character.ReuseStatsInThisWork(s);
             var stats = _character.Stats(s);
             battle.MaxHpValue = Math.Max(1, stats[MaxHp]);
             battle.MaxMpValue = Math.Max(1, stats[MaxSp]);
@@ -445,7 +469,7 @@ public sealed partial class TeamService(SessionRegistry sessions, CharacterServi
 
     private static int Capacity(Team team) => team.Type == TeamType.Forty ? 40 : 5;
 
-    private GameSession? Session(long role) => _sessions.All().FirstOrDefault(s => s.Role?.Id == role);
+    private GameSession? Session(long role) => _sessions.ByRole(role);
 
     private async Task ToOthersAsync(Team team, long except, uint msgId, IMessage body)
     {

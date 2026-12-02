@@ -40,6 +40,7 @@ public sealed partial class GameLoop : IHostedService, IDisposable
     private readonly AutoResetEvent _workAvailable = new(false);
     private readonly ServerMetrics? _metrics;
     private readonly List<IGameTicker> _tickers = [];
+    private IGameTicker[] _tickersSnapshot = [];
     private readonly PriorityQueue<Func<Task>, TimeSpan> _timers = new();
     private readonly Stopwatch _clock = new();
     private readonly ILogger<GameLoop> _log;
@@ -106,8 +107,8 @@ public sealed partial class GameLoop : IHostedService, IDisposable
     /// <summary>Registers a ticker (from the loop or before start).</summary>
     public void Add(IGameTicker ticker)
     {
-        if (_thread.IsAlive && !IsOnLoop) Post(() => { _tickers.Add(ticker); return Task.CompletedTask; });
-        else _tickers.Add(ticker);
+        if (_thread.IsAlive && !IsOnLoop) Post(() => { _tickers.Add(ticker); _tickersSnapshot = [.. _tickers]; return Task.CompletedTask; });
+        else { _tickers.Add(ticker); _tickersSnapshot = [.. _tickers]; }
     }
 
     public void Remove(IGameTicker ticker) => TryRemove(ticker, null);
@@ -123,11 +124,12 @@ public sealed partial class GameLoop : IHostedService, IDisposable
                 // A stopped loop never ticks this list again. Test phase and ordinary admission
                 // together so shutdown cannot begin between them.
                 if (_phase != GameLoopPhase.Accepting) return false;
-                Post(() => { _tickers.Remove(ticker); onRemoved?.Invoke(); return Task.CompletedTask; });
+                Post(() => { _tickers.Remove(ticker); _tickersSnapshot = [.. _tickers]; onRemoved?.Invoke(); return Task.CompletedTask; });
                 return true;
             }
         }
         _tickers.Remove(ticker);
+        _tickersSnapshot = [.. _tickers];
         onRemoved?.Invoke();
         return true;
     }
@@ -321,7 +323,7 @@ public sealed partial class GameLoop : IHostedService, IDisposable
     {
         var previous = SynchronizationContext.Current;
         var priorPermit = _currentPermit.Value;
-        SynchronizationContext.SetSynchronizationContext(new LoopContext(this, permit));
+        SynchronizationContext.SetSynchronizationContext(permit.Context);
         _currentPermit.Value = permit;
         try { return FinishTracked(work, permit); }
         finally { _currentPermit.Value = priorPermit; SynchronizationContext.SetSynchronizationContext(previous); }
@@ -479,8 +481,9 @@ public sealed partial class GameLoop : IHostedService, IDisposable
                         double lateness = (Now - due).TotalMilliseconds;
                         var prior = SynchronizationContext.Current;
                         var priorPermit = _currentPermit.Value;
-                        SynchronizationContext.SetSynchronizationContext(new LoopContext(this, permit));
+                        SynchronizationContext.SetSynchronizationContext(permit.Context);
                         _currentPermit.Value = permit;
+                        WorkSerial++;
                         try { _ = RunGuarded(timer, permit); }
                         finally { _currentPermit.Value = priorPermit; SynchronizationContext.SetSynchronizationContext(prior); }
                         _metrics?.RecordTimer(lateness, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
@@ -489,15 +492,19 @@ public sealed partial class GameLoop : IHostedService, IDisposable
                     if (Phase != GameLoopPhase.Accepting) _timers.Clear();
                     var time = new GameTime(now, now - _lastTick);
                     _lastTick = now;
+                    if (Owners?.Reservations.Pulse() == true)
+                        LogRealmPriorityStoodAside(_log, Ownership.ReservationCoordinator.StallGrace.TotalSeconds, Owners.LongHeld(TimeSpan.Zero));
                     long tickerStart = Stopwatch.GetTimestamp();
-                    foreach (var ticker in Phase == GameLoopPhase.Accepting ? _tickers.ToArray() : [])
+                    TickSerial++;
+                    foreach (var ticker in Phase == GameLoopPhase.Accepting ? _tickersSnapshot : [])
                     {
                         if (!TryAdmit("ticker " + ticker.GetType().Name, cleanup: false, out var tickerPermit)) break;
                         long one = Stopwatch.GetTimestamp();
                         var prior = SynchronizationContext.Current;
                         var priorPermit = _currentPermit.Value;
-                        SynchronizationContext.SetSynchronizationContext(new LoopContext(this, tickerPermit));
+                        SynchronizationContext.SetSynchronizationContext(tickerPermit.Context);
                         _currentPermit.Value = tickerPermit;
+                        WorkSerial++;
                         try { TickOwned(ticker, time); }
                         catch (Exception e) { _log.LogError(e, "Ticker {Ticker} failed", ticker.GetType().Name); }
                         finally
@@ -570,20 +577,36 @@ public sealed partial class GameLoop : IHostedService, IDisposable
     {
         object? target = state ?? callback.Target;
         if (target == null) return callback.Method.DeclaringType?.Name + "." + callback.Method.Name;
+        // An await continuation posts the state machine's MoveNext as a plain Action: name what it resumes.
+        if (target is Delegate posted)
+        {
+            if (!IsStateMachine(posted.Target?.GetType()))
+                return (posted.Method.DeclaringType?.FullName?.Split('.').Last() ?? "?") + "." + posted.Method.Name;
+            target = posted.Target!;
+        }
         var type = target.GetType();
-        if (type.IsGenericType && type.Name.StartsWith("AsyncStateMachineBox"))
-            return type.GetGenericArguments().Last().FullName?.Split('.').Last() ?? type.Name;
+        if (IsStateMachine(type)) return type.GetGenericArguments().Last().FullName?.Split('.').Last() ?? type.Name;
         foreach (var field in type.GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic))
             if (field.GetValue(target) is Delegate inner && inner.Method.DeclaringType != typeof(GameLoop))
                 return (inner.Method.DeclaringType?.FullName?.Split('.').Last() ?? "?") + "." + inner.Method.Name;
         return type.FullName?.Split('.').Last() ?? type.Name;
     }
 
+    private static bool IsStateMachine(Type? type) => type is { IsGenericType: true } && type.Name.StartsWith("AsyncStateMachineBox");
+
+    /// <summary>Counts the work the loop runs: each queued item, timer and ticker gets a new number. A memo keyed by it
+    /// (CharacterService.Stats) can never outlive the work it was made in.</summary>
+    public long WorkSerial { get; private set; }
+
+    /// <summary>Counts 50 ms game loop ticks.</summary>
+    public long TickSerial { get; private set; }
+
     private void Execute((SendOrPostCallback Callback, object? State, long EnqueuedAt, WorkPermit Permit) item)
     {
+        WorkSerial++;
         var previous = SynchronizationContext.Current;
         var priorPermit = _currentPermit.Value;
-        SynchronizationContext.SetSynchronizationContext(new LoopContext(this, item.Permit));
+        SynchronizationContext.SetSynchronizationContext(item.Permit.Context);
         _currentPermit.Value = item.Permit;
         try { item.Callback(item.State); }
         catch (Exception e)
@@ -668,6 +691,8 @@ public sealed partial class GameLoop : IHostedService, IDisposable
         public readonly string Name = name;
         public readonly bool Cleanup = cleanup;
         public readonly long StartedAt = startedAt;
+        private LoopContext? _context;
+        internal LoopContext Context => _context ??= new LoopContext(Owner, this);
         public bool OrdinarySlot;
         public bool LongLived, StuckReported;
         public WorkPermit? Parent;
@@ -693,7 +718,7 @@ public sealed partial class GameLoop : IHostedService, IDisposable
         }
     }
 
-    private sealed class LoopContext(GameLoop loop, WorkPermit? permit = null) : SynchronizationContext
+    internal sealed class LoopContext(GameLoop loop, WorkPermit? permit = null) : SynchronizationContext
     {
         internal WorkPermit? Permit => permit;
         public override void Post(SendOrPostCallback d, object? state)
@@ -709,4 +734,7 @@ public sealed partial class GameLoop : IHostedService, IDisposable
 
         public override SynchronizationContext CreateCopy() => this;
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Realm priority stood aside: nothing was released for {Grace} s while a realm request waited. Holders: {Held}")]
+    private static partial void LogRealmPriorityStoodAside(ILogger logger, double grace, string held);
 }

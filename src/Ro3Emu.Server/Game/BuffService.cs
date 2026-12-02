@@ -33,6 +33,9 @@ public sealed partial class BuffService : IGameTicker
     private readonly ILogger<BuffService> _log;
     private long _guids = 900000;
     private readonly Dictionary<long, List<ActiveBuff>> _unitBuffs = [];
+    // The unit of each _unitBuffs entry (kept with it: added together, removed together), so an expiry finds it
+    // without walking the world; Tick built a map of every unit of every map on each due tick.
+    private readonly Dictionary<long, WorldUnit> _unitOwners = [];
     private const long ExpiryRetryMs = 10_000;
     private readonly Dictionary<long, long> _expiring = [];
 
@@ -64,7 +67,7 @@ public sealed partial class BuffService : IGameTicker
         character.IsItemUseForbidden = p => HasForbidden(p, ForbiddenState.UseItem);
         character.DynamicProperties.Add(SupportShieldProperties);
         character.DynamicProperties.Add(BlindProperties);
-        world.UnitRemoved.Add(unit => { _unitBuffs.Remove(unit.Uid); return Task.CompletedTask; });
+        world.UnitRemoved.Add(unit => { ForgetUnit(unit.Uid); return Task.CompletedTask; });
     }
 
     // BuffConfig._iBuffID of the control groups; StateFor names the SpecialStatusConfig row each one shows.
@@ -291,7 +294,7 @@ public sealed partial class BuffService : IGameTicker
         if (durationMs <= 0) durationMs = (int)GameData.Int(row, "_iTime");
         if (durationMs <= 0) durationMs = 60000;
         if (sourceId != unit.Uid && !ApplyDecay(unit.Uid, unit.SceneEntry, configId, ref durationMs)) return;
-        if (!_unitBuffs.TryGetValue(unit.Uid, out var list)) _unitBuffs[unit.Uid] = list = [];
+        var list = UnitBuffList(unit);
         int group = (int)GameData.Int(row, "_iBuffID");
         bool multiSource = GameData.Int(row, "_iMultiSource") != 0;
         var existing = list.FirstOrDefault(b => _data.Row("BuffConfig", b.ConfigId) is { } old
@@ -581,23 +584,24 @@ public sealed partial class BuffService : IGameTicker
             // Every session, every tick: copy the list only when something in it has expired.
             if (AnyExpired(s.Buffs, now))
                 foreach (var b in s.Buffs.Where(b => b.ExpireMs <= now).ToList())
-                    ExpireOnce(b, "buff expiration", () => s.Buffs.Contains(b), () => RemoveAsync(s, b), s, null);
+                    ExpireOnce(b, "buff expiration", () => s.Buffs.Contains(b), () => RemoveAsync(s, b), s, null, owner: s);
             TickEnergy(s, now);
             TickImmuneDeath(s, now);
         }
-        bool unitDue = false;
-        foreach (var list in _unitBuffs.Values) if (list.Count == 0 || AnyExpired(list, now)) { unitDue = true; break; }
-        if (unitDue) foreach (var (uid, list) in _unitBuffs.ToList())
+        List<long>? due = null;
+        foreach (var (uid, list) in _unitBuffs) if (list.Count == 0 || AnyExpired(list, now)) (due ??= []).Add(uid);
+        if (due != null) foreach (long uid in due)
         {
+            var list = _unitBuffs[uid];
             foreach (var buff in list.Where(b => b.ExpireMs <= now).ToList())
             {
-                var unit = _world.AllUnits().FirstOrDefault(u => u.Uid == uid);
-                if (unit != null)
+                // A unit's buff lives only in memory (RemoveUnitBuffAsync writes nothing): no role or realm reservation.
+                if (_unitOwners.GetValueOrDefault(uid) is { } unit)
                     ExpireOnce(buff, "unit buff expiration", () => _unitBuffs.TryGetValue(unit.Uid, out var current) && current.Contains(buff),
-                        () => RemoveUnitBuffAsync(unit, buff), null, unit);
+                        () => RemoveUnitBuffAsync(unit, buff), null, unit, runtime: true);
                 else list.Remove(buff);
             }
-            if (list.Count == 0) _unitBuffs.Remove(uid);
+            if (list.Count == 0) ForgetUnit(uid);
         }
     }
 
@@ -607,19 +611,21 @@ public sealed partial class BuffService : IGameTicker
         return false;
     }
 
-    /// <summary>One queued removal per expired buff: a removal waits for its reservation, and queuing one every tick
-    /// meanwhile built tens of thousands of waiters on a busy live realm.</summary>
     /// <summary>
-    /// Removes a buff that ran out, then tells <see cref="Expired"/> (a skill released when its buff ends: Venom Splasher's
+    /// One queued removal per expired buff: a removal waits for its reservation, and queuing one every tick meanwhile built
+    /// tens of thousands of waiters on a busy live realm. Removes a buff that ran out, then tells <see cref="Expired"/> (a skill released when its buff ends: Venom Splasher's
     /// detonation) when it was still held, so a buff removed some other way meanwhile releases nothing.
     /// </summary>
-    private void ExpireOnce(ActiveBuff buff, string name, Func<bool> held, Func<Task> remove, GameSession? holder, WorldUnit? unit)
+    /// <param name="runtime">Run without reservation keys (an in-memory unit buff); otherwise realm-wide.</param>
+    /// <param name="owner">A role's own buff: its removal runs as that role's job, as the client's own 31332 removal
+    /// does. As a realm job every expiry stopped the whole loop (#484: 7 334 holds in 2.5 h with six players).</param>
+    private void ExpireOnce(ActiveBuff buff, string name, Func<bool> held, Func<Task> remove, GameSession? holder, WorldUnit? unit, bool runtime = false, GameSession? owner = null)
     {
         long now = MonsterService.NowMs;
         // A loop at its work limit drops the job without running it, so one that never finished is queued again.
         if (_expiring.TryGetValue(buff.Guid, out long queued) && now - queued < ExpiryRetryMs) return;
         _expiring[buff.Guid] = now;
-        _loop.TrackLegacyDetached(name, async () =>
+        Func<Task> work = async () =>
         {
             try
             {
@@ -628,12 +634,19 @@ public sealed partial class BuffService : IGameTicker
                 if (live) foreach (var handler in Expired) await handler(holder, unit, buff);
             }
             finally { _expiring.Remove(buff.Guid); }
-        });
+        };
+        if (owner != null) _loop.PostOwned(owner, work, name, () => _expiring.Remove(buff.Guid));
+        else if (runtime) _loop.TrackRuntimeDetached(name, work);
+        else _loop.TrackLegacyDetached(name, work);
     }
 
     private async Task ToPlayerAndViewersAsync(GameSession p, uint msgId, Google.Protobuf.IMessage body)
     {
-        await p.SendGameAsync(msgId, body);
-        foreach (var viewer in _world.Viewers(p).Where(v => v != p)) await viewer.SendGameAsync(msgId, body);
+        var viewers = _world.Viewers(p);
+        if (viewers.Count == 0) { await p.SendGameAsync(msgId, body); return; }
+        var prepared = new PreparedMessage(msgId, body);
+        await p.SendPreparedAsync(prepared);
+        foreach (var viewer in viewers)
+            if (viewer != p) await viewer.SendPreparedAsync(prepared);
     }
 }

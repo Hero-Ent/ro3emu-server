@@ -76,10 +76,12 @@ namespace Ro3Emu.ClientHooks
                 HotbarExpansion.TickLayout();
                 LuaPatches.Tick();
                 UnitTrace.Tick();
+                GuildOverhead.Tick();
                 PreviewZoom.Tick();
                 PassChallenges.Tick();
                 PassButton.Tick();
                 TitleButton.Tick();
+                NightCycle.Tick();
             }
             catch (Exception e)
             {

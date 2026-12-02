@@ -125,7 +125,8 @@ public static class ClientPatcher
     internal static Func<ModuleDefinition, string>? Extra(string file, string hooksDll, string locDll) => file switch
     {
         "Assembly-CSharp.dll" => m => RedirectChat(m, hooksDll) + "; " + VoiceStubPatch.Patch(m, hooksDll) + "; " + VoiceEnablePatch.Patch(m)
-            + "; " + TextSink.PatchLanguageGet(m, locDll),
+            + "; " + TextSink.PatchLanguageGet(m, locDll) + "; " + HudSpritePatch.Patch(m, hooksDll),
+        // Hero Saga: ShowLog off unless --verbose (the Lua logs cost frames in every fight), instead of the upstream's force-on under --verbose only.
         "Happyengine.Base.Runtime.dll" => m => SetShowLog(m, VerboseLogs),
         "Unity.TextMeshPro.dll" => m => TextSink.PatchTmp(m, locDll, hooksDll),
         "HUD.dll" => m => TextSink.PatchHud(m, locDll),

@@ -490,31 +490,45 @@ public sealed class LifeJobTests : IAsyncLifetime
         else Assert.Equal(1500, await OnLoop("alice", s => s.Restrictions!.RestrictCount[1004].Count));
     }
 
+    // Hero Saga (LifeJobService.EnergyAward): Vigor currency 407 is credited into the usable Vigor (restriction 1004) as soon
+    // as it arrives, up to VitalityExtraLimit; what does not fit waits as currency and is credited as spending makes room.
     [ClientDataFact]
     public async Task VigorCurrencyCountsUpToTheLimitAndTheRestWaits()
     {
         await using var b = await InWorld("Alice");
         await Gm("alice", "!lvl 34");
         Assert.Equal(0, await Learn(b, "alice", 1, 1));
+        long before = await OnLoop("alice", s => s.Restrictions!.RestrictCount[LifeJobService.VigorId].Count);
         await Gm("alice", $"!item {LifeJobService.VigorCurrencyId} 6000");
+        var credited = await VigorWhen(s => s.Restrictions!.RestrictCount[LifeJobService.VigorId].Count == 5000);
+        Assert.Equal(before + 6000 - 5000, credited.Currency); // the rest waits
         var life = _app.Services.GetRequiredService<LifeJobService>();
         await _app.Services.GetRequiredService<GameLoop>().InvokeAsync(async () =>
         {
             var s = _app.Services.GetRequiredService<SessionRegistry>().All().Single(s => s.Account == "alice");
             using var gate = await CharacterService.Lock(s);
-            s.Restrictions!.RestrictCount[LifeJobService.VigorId].Count = 0;
             await life.SyncRestrictionsAsync(s);
             Assert.Equal(5000, ((DBRestrictInfo)s.Synced[LifeJobService.RestrictSync]).RestrictCount[LifeJobService.VigorId].Count);
             Assert.Equal(0, await life.CompleteGatherAsync(s, 100100, sceneEntry: 10522, pointId: 312));
         });
+        // The gather's 20 Vigor came off the usable Vigor and the waiting currency fills the room it left.
+        var refilled = await VigorWhen(s => s.Restrictions!.RestrictCount[LifeJobService.VigorId].Count == 5000
+            && s.Progress!.Currency.GetValueOrDefault(LifeJobService.VigorCurrencyId) == before + 6000 - 5000 - 20);
+        Assert.Equal(5000, refilled.Shown);
+    }
 
-        var spent = await OnLoop("alice", s => (
-            Currency: s.Progress!.Currency.GetValueOrDefault(LifeJobService.VigorCurrencyId),
-            Vigor: s.Restrictions!.RestrictCount[LifeJobService.VigorId].Count,
-            Shown: ((DBRestrictInfo)s.Synced[LifeJobService.RestrictSync]).RestrictCount[LifeJobService.VigorId].Count));
-        Assert.Equal(5980, spent.Currency);
-        Assert.Equal(0, spent.Vigor);
-        Assert.Equal(5000, spent.Shown);
+    private async Task<(long Currency, long Vigor, long Shown)> VigorWhen(Func<GameSession, bool> done)
+    {
+        var deadline = DateTime.UtcNow + Wait;
+        while (true)
+        {
+            var now = await OnLoop("alice", s => (Done: done(s), Currency: s.Progress!.Currency.GetValueOrDefault(LifeJobService.VigorCurrencyId),
+                Vigor: s.Restrictions!.RestrictCount[LifeJobService.VigorId].Count,
+                Shown: s.Synced.TryGetValue(LifeJobService.RestrictSync, out var sent) ? ((DBRestrictInfo)sent).RestrictCount[LifeJobService.VigorId].Count : -1));
+            if (now.Done) return (now.Currency, now.Vigor, now.Shown);
+            Assert.True(DateTime.UtcNow < deadline, $"Vigor {now.Vigor}, currency {now.Currency}");
+            await Task.Delay(50);
+        }
     }
 
     // The tooltip counts the potion's _kUseTimes [week, 10]; five uses used to end at restriction 1005, which the client never reads.
@@ -552,19 +566,21 @@ public sealed class LifeJobTests : IAsyncLifetime
         Assert.NotEmpty((await Next(b, CharacterService.GetRewardNotify, GetRewardNotify.Parser)).Rewards);
     }
 
+    // Hero Saga (LifeJobService.EnergyAward): Vigor currency from a reward becomes usable Vigor, which a gather then spends.
     [ClientDataFact]
     public async Task VigorCurrencyFromRewardsCanBeSpentGathering()
     {
         await using var b = await InWorld("Alice");
         await Gm("alice", "!lvl 34");
         Assert.Equal(0, await Learn(b, "alice", 1, 1));
+        long before = await OnLoop("alice", s => s.Restrictions!.RestrictCount[LifeJobService.VigorId].Count);
         await Gm("alice", $"!item {LifeJobService.VigorCurrencyId} 20");
+        await VigorWhen(s => s.Restrictions!.RestrictCount[LifeJobService.VigorId].Count == before + 20);
         var life = _app.Services.GetRequiredService<LifeJobService>();
         await _app.Services.GetRequiredService<GameLoop>().InvokeAsync(async () =>
         {
             var s = _app.Services.GetRequiredService<SessionRegistry>().All().Single(s => s.Account == "alice");
             using var gate = await CharacterService.Lock(s);
-            s.Restrictions!.RestrictCount[LifeJobService.VigorId].Count = 0;
             Assert.Equal(0, await life.CompleteGatherAsync(s, 100100, sceneEntry: 10522, pointId: 312));
         });
 
@@ -574,7 +590,7 @@ public sealed class LifeJobTests : IAsyncLifetime
             Used: s.Restrictions.RestrictCount[LifeJobService.VigorId].HistoryUseCount,
             Daily: LifeJobService.DailyEnergyUsed(s, LifeJobService.VigorId)));
         Assert.Equal(0, spent.Currency);
-        Assert.Equal(0, spent.Vigor);
+        Assert.Equal(before, spent.Vigor);
         Assert.Equal(20, spent.Used);
         Assert.Equal(20, spent.Daily);
     }

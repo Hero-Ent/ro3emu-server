@@ -29,6 +29,9 @@ public sealed partial class GuildService(GameData data, GuildStore store, RoleSt
     /// <summary>An online member's committed guild view changed guild or position (create, join, leave, appoint;
     /// achievements 104007/107003). Runs inside the commit's apply: listeners post their work.</summary>
     public List<Action<GameSession>> MembershipChanged { get; } = [];
+    /// <summary>An online member's committed guild id changed (create, join, leave, kick, disband, merge).
+    /// Runs inside the commit's apply: listeners post their work.</summary>
+    public List<Action<GameSession>> GuildIdChanged { get; } = [];
     /// <summary>Rank rights were saved for this guild. Listeners post work without changing membership.</summary>
     public List<Action<long>> RightsChanged { get; } = [];
     public const uint Apply = 32223, ApplyOpe = 32224, ApplyChange = 32225, Edit = 32230, BaseChange = 32231;
@@ -786,6 +789,7 @@ public sealed partial class GuildService(GameData data, GuildStore store, RoleSt
                     if (view.Session == null) continue;
                     view.Session.Guild = view.Personal;
                     chat.GuildMembershipChanged(view.Session, g.Id);
+                    foreach (var handler in GuildIdChanged) handler(view.Session);
                 }
             }
         }
@@ -1085,14 +1089,16 @@ public sealed partial class GuildService(GameData data, GuildStore store, RoleSt
     }
 
     /// <summary>Persisted end times finish on login, heartbeat or next guild operation; restart does not lose progress.</summary>
-    private long _lastReconcileMs = long.MinValue;
+    private long? _lastReconcileMs;
 
     /// <summary>The heartbeat trigger of <see cref="ReconcileAsync"/>, at most once per second realm-wide: every
     /// player's ping ran the full scan of every guild (100 scans a second at 500 players).</summary>
     public Task ReconcileOnHeartbeatAsync()
     {
         long nowMs = NowMs();
-        if (nowMs - _lastReconcileMs < 1000) return Task.CompletedTask;
+        // Null until the first heartbeat: the long.MinValue it used to start from overflowed nowMs - last into a
+        // negative number, so the throttle skipped every heartbeat and finished buildings waited for a guild operation.
+        if (_lastReconcileMs is { } last && nowMs - last is >= 0 and < 1000) return Task.CompletedTask;
         _lastReconcileMs = nowMs;
         return ReconcileAsync();
     }

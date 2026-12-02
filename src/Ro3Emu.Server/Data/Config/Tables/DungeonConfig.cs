@@ -18,6 +18,7 @@ public readonly partial record struct DungeonConfig(JsonElement Row)
     [ConfigField("_iPerformanceForbidden")] public partial long PerformanceForbidden { get; }
     [ConfigField("_iPlaneMapID")] public partial long PlaneMapId { get; }
     [ConfigField("_iRecoveryRes")] public partial long RecoveryRes { get; }
+    [ConfigField("_iReviveTrigger")] public partial long ReviveTrigger { get; }
     [ConfigField("_iRoleCntLimit")] public partial long RoleCntLimit { get; }
     [ConfigField("_iSameDupLoadingType")] public partial long SameDupLoadingType { get; }
     [ConfigField("_kAdventureGroupWhitelist")] public partial long[] AdventureGroupWhitelist { get; }

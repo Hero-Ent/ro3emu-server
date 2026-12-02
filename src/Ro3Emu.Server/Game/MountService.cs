@@ -53,7 +53,8 @@ public sealed class MountService : IGameTicker
         WardrobeService wardrobe, CombatService combat)
     {
         this._wardrobe = wardrobe;
-        combat.BeforeCast = DismountForCastAsync;
+        combat.BeforeCast.Add(DismountForCastAsync);
+        combat.GrantedSkill.Add((s, id) => FlySkills(data, s) is { } fly && id == (s.WorldState.Flying ? fly.Down : fly.Up));
         this._data = data; this._character = character; this._roles = roles; this._functions = functions;
         this._world = world; this._loop = loop; this._sessions = sessions; this._deadlines = deadlines; this._clock = clock;
         character.ExtraAttributes.Add(Attributes);
@@ -153,8 +154,24 @@ public sealed class MountService : IGameTicker
         return (MountsConfig.Get(_data, id) is { } mount ? mount.BindBuff : [], 0);
     }
 
+    /// <summary>WorldCoreService's landing of a flying rider, before a ride the server ends by itself (an expiry).</summary>
+    internal Func<GameSession, Task>? LandFlyingRider { get; set; }
+
     public static long Rider(GameSession s) => s.MountState.QuestMount != 0 ? s.MountState.QuestMount
         : s.Mounts?.MountIds.OrderBy(p => p.Key).FirstOrDefault(p => p.Value.IsRiding).Value?.MountId ?? 0;
+
+    /// <summary>
+    /// The flying mount ridden in the System slot (1): its MountsConfig._kFlySwitchSkills [take-off, landing].
+    /// LC_MountComponent.Ride marks the rider m_bRideFlyMount and aims these two skills on the HUD's skill wheel
+    /// (SkillWheelMount1 slot, JoyStickSkillNormalMixin). A quest ride has no System-slot entry, so it never flies.
+    /// </summary>
+    public static (int Up, int Down)? FlySkills(GameData data, GameSession s)
+    {
+        if (s.MountState.QuestMount != 0 || s.Mounts == null || !s.Mounts.MountIds.TryGetValue(SystemSlot, out var system)
+            || !system.IsRiding || MountsConfig.Get(data, system.MountId) is not { } mount) return null;
+        var skills = mount.FlySwitchSkills;
+        return skills is [> 0 and var up, > 0 and var down, ..] ? ((int)up, (int)down) : null;
+    }
 
     private IEnumerable<(long Id, double Value)> Attributes(GameSession s) =>
         Config((int)Rider(s)) is { } row ? GameData.Pairs(row, "_kAttr") : [];
@@ -220,6 +237,7 @@ public sealed class MountService : IGameTicker
         using var gate = await CharacterService.Lock(s);
         int slot = (int)req.Tp == 0 ? 1 : (int)req.Tp;
         int error = !_functions.IsOpen(s, 27) ? ErrorCodes.FunctionLocked : slot is < 1 or > 2 ? ErrorCodes.Parameter
+            : s.WorldState.Flying ? ErrorCodes.MountFlying
             : req.MountId != 0 && Slot(req.MountId) != slot ? ErrorCodes.MountConfig
             : req.MountId != 0 ? OwnedError(s, req.MountId) : 0;
         bool riding = s.Mounts!.MountIds.TryGetValue(slot, out var old) && old.IsRiding;
@@ -240,7 +258,8 @@ public sealed class MountService : IGameTicker
         int tp = (int)req.Tp, slot = tp < 2 ? 1 : 2;
         bool on = tp is 1 or 3;
         var selected = s.Mounts!.MountIds.GetValueOrDefault(slot);
-        int error = tp is < 0 or > 3 ? ErrorCodes.Parameter : on && !_functions.IsOpen(s, 27) ? ErrorCodes.FunctionLocked
+        int error = tp is < 0 or > 3 ? ErrorCodes.Parameter : s.WorldState.Flying ? ErrorCodes.MountFlying
+            : on && !_functions.IsOpen(s, 27) ? ErrorCodes.FunctionLocked
             : on ? OwnedError(s, selected?.MountId ?? 0) : 0;
         if (error == 0 && on) error = RidingError(s, selected!.MountId, slot);
         if (error == 0)
@@ -263,14 +282,16 @@ public sealed class MountService : IGameTicker
     /// CombatService.BeforeCast: a rider casts or attacks, so it gets off a system mount first, without refusing the cast.
     /// The client never sends the dismount itself (only an interaction skill does, UI_Sys_MainRoleSkillWidgetCtrl.lua:481-488)
     /// and holds a skill while its unit rides a system mount until the ride ends (LC_State_Unit_Skill.lua:51-71), so the
-    /// ride ends here, before the cast's timeline and hit. A battle mount is ridden into the fight, and a flying rider
-    /// keeps its mount (inferred). The caller holds the character lock.
+    /// ride ends here, before the cast's timeline and hit. A battle mount is ridden into the fight, a flying rider keeps
+    /// its mount (inferred), and so does either flight switch (<see cref="FlySkills"/>, WorldCoreService.
+    /// MountFlightSwitchAsync). The caller holds the character lock.
     /// </summary>
     /// <returns>The milliseconds the cast waits for the dismount to play, zero when nobody got off.</returns>
-    private async Task<int> DismountForCastAsync(GameSession s)
+    private async Task<int> DismountForCastAsync(GameSession s, int skillId)
     {
         long id = s.Mounts == null ? 0 : Rider(s);
-        if (id == 0 || Slot(id) != SystemSlot || s.WorldState.Flying) return 0;
+        if (id == 0 || Slot(id) != SystemSlot || s.WorldState.Flying
+            || FlySkills(_data, s) is { } fly && (skillId == fly.Up || skillId == fly.Down)) return 0;
         var next = s.Mounts!.Clone();
         if (next.MountIds.TryGetValue(SystemSlot, out var choice)) choice.IsRiding = false;
         var state = CopyState(s); state.QuestMount = 0;
@@ -354,8 +375,12 @@ public sealed class MountService : IGameTicker
         using var gate = await CharacterService.Lock(s);
         if (!_deadlines.IsCurrent(s, lease) || s.Mounts == null) return;
         var next = s.Mounts.Clone();
+        if (!Normalize(s, next)) return;
+        // A flying rider whose mount expires is put down first: the client leaves a flight only through a landing it gets
+        // while it still rides; LC_MountComponent.GetDown exits the mount's 3C, not the flight (inferred).
+        if (s.WorldState.Flying && LandFlyingRider is { } land) await land(s);
         // A timed mount and its appearance share one deadline; drop both in the expiry commit.
-        if (Normalize(s, next)) await CommitAsync(s, next, look: _wardrobe.WithoutExpired(s));
+        await CommitAsync(s, next, look: _wardrobe.WithoutExpired(s));
     }
 
     public void Tick(GameTime time)
