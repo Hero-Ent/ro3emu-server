@@ -30,6 +30,8 @@ public sealed partial class EmojiService : IGameTicker
         TooFrequent = 1211, Dead = 49, ForbiddenHere = 813;
 
     private const int SingleSort = 1, DoubleSort = 2, IdleSort = 4;
+    /// <summary>PerformanceConfig 10001 "Meditate": "Meditate on the spot to recover."</summary>
+    public const int Meditate = 10001;
     private const long FightBit = 1L << 15; // CombatService: eObjectStateBattling
     private const long PrepareTimeoutMs = 10_000; // (inferred) a Prepare the client never confirms
     private const long UnlockRecheckMs = 5_000;   // appearance light-up/expiry has no hook: recheck online roles
@@ -110,16 +112,20 @@ public sealed partial class EmojiService : IGameTicker
     /// lit up (inferred from _iUnlockDescribe "Unlocked by obtaining Appearance"). An idle emote or favourite whose
     /// row locks again is dropped (inferred).
     /// </summary>
-    private bool Recompute(GameSession session)
+    /// <summary>Whether the unlocked emotes, favourites or idle emote must change; with <paramref name="apply"/>, changes them.</summary>
+    private bool Recompute(GameSession session, bool apply = true)
     {
         var info = session.Social.EmojiPlay!;
         var unlocked = _data.Table("PerformanceConfig").Values.Where(r => Unlocked(session, r))
             .Select(r => (int)GameData.Int(r, "_iID")).Where(id => id > 0).Order().ToList();
-        bool changed = !info.EmojiUnlocks.SequenceEqual(unlocked);
-        if (changed) { info.EmojiUnlocks.Clear(); info.EmojiUnlocks.AddRange(unlocked); }
-        foreach (int id in info.EmojiCollections.Where(id => !unlocked.Contains(id)).ToArray()) { info.EmojiCollections.Remove(id); changed = true; }
-        if (info.IdleEmojiID != 0 && !unlocked.Contains(info.IdleEmojiID)) { info.IdleEmojiID = 0; changed = true; }
-        return changed;
+        bool changed = !info.EmojiUnlocks.SequenceEqual(unlocked) || info.EmojiCollections.Any(id => !unlocked.Contains(id))
+            || info.IdleEmojiID != 0 && !unlocked.Contains(info.IdleEmojiID);
+        if (!changed || !apply) return changed;
+        info.EmojiUnlocks.Clear();
+        info.EmojiUnlocks.AddRange(unlocked);
+        foreach (int id in info.EmojiCollections.Where(id => !unlocked.Contains(id)).ToArray()) info.EmojiCollections.Remove(id);
+        if (info.IdleEmojiID != 0 && !unlocked.Contains(info.IdleEmojiID)) info.IdleEmojiID = 0;
+        return true;
     }
 
     private bool Unlocked(GameSession session, JsonElement row)
@@ -342,12 +348,12 @@ public sealed partial class EmojiService : IGameTicker
 
     private async Task ToPlayerAndViewersAsync(GameSession p, IMessage body)
     {
-        await p.SendGameAsync(AoiAttrChange, body);
+        if (!p.HoldsOwn(AoiAttrChange)) await p.SendGameAsync(AoiAttrChange, body);
         foreach (var viewer in _world.Viewers(p).Where(v => v != p)) await viewer.SendGameAsync(AoiAttrChange, body);
     }
 
     /// <summary>Target 106903 CheckAreaAction [map, region, emojiId]: counted when the emote really plays.</summary>
-    private Task QuestAsync(GameSession session) =>
+    private Task QuestAsync(GameSession session) => session.IsBot ? Task.CompletedTask : // a bot's quests are never saved
         _tasks.OnEmotePlayedAsync(session, session.Social.Emote!.EmojiId,
             (map, region) => session.SceneEntry == map && RegionsOf(map).TryGetValue(region, out var r) && r.Contains(session.Position));
 
@@ -493,9 +499,11 @@ public sealed partial class EmojiService : IGameTicker
                     if (!online.Contains(s) || s.Role == null) { _active.Remove(s); CancelInvites(s.Role?.Id ?? 0); if (s.Social.Emote != null) await EndAsync(s, silent: true); continue; }
                     await EndAsync(s);
                 }
+                // A role whose unlocks changed (an appearance lit up or ran out) saves them under its own ownership: the
+                // runtime tick may not write a role's blob.
                 if (recheck)
-                    foreach (var s in _sessions.All().Where(s => s.Role != null && s.Social.EmojiPlay != null && s.Handoff == null))
-                        await RefreshUnlocksAsync(s);
+                    foreach (var s in _sessions.Players().Where(s => s.Role != null && s.Social.EmojiPlay != null && s.Handoff == null))
+                        if (Recompute(s, apply: false)) _loop.PostOwned(s, () => RefreshUnlocksAsync(s), "emote unlocks");
             }
             catch (Exception e) { _log.LogWarning(e, "emote tick"); }
             finally { _queued = false; }

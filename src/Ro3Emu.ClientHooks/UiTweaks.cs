@@ -33,7 +33,8 @@ namespace Ro3Emu.ClientHooks
             Diagnostics.AutoDump();
             DevDriver.Tick();
             TextFit.Tick();
-            HandleLoginKeyboard(); // Must be checked EVERY frame for responsive keyboard input!
+            HandleLoginKeyboard(); // Hero Saga: must be checked EVERY frame for responsive keyboard input!
+            GraphicsEnhancer.Tick(); // guards itself: an error there never reaches the pump
             if (++_frame % 10 != 0) return;
             try
             {

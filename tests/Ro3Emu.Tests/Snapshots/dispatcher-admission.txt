@@ -180,7 +180,7 @@
 31010	session Realm:legacy: dispatcher/unrouted	refused
 31011	session Realm:legacy: dispatcher/31011	refused
 31012	session Realm:legacy: dispatcher/unrouted	refused
-31013	session Realm:legacy: dispatcher/31013	refused
+31013	economic dispatcher/economic request	refused
 31014	session Realm:legacy: dispatcher/unrouted	refused
 31015	session Realm:legacy: dispatcher/unrouted	refused
 31018	session Realm:legacy: dispatcher/unrouted	refused
@@ -244,7 +244,7 @@
 31091	session Realm:legacy: dispatcher/unrouted	refused
 31100	session Realm:legacy: dispatcher/unrouted	refused
 31101	session Realm:legacy: dispatcher/unrouted	refused
-31102	session role:WholeRole dispatcher/31102	refused
+31102	economic dispatcher/economic request	refused
 31103	session Realm:legacy: dispatcher/unrouted	refused
 31104	session Realm:legacy: dispatcher/unrouted	refused
 31105	session Realm:legacy: dispatcher/unrouted	refused
@@ -265,7 +265,7 @@
 31120	session Realm:legacy: dispatcher/unrouted	refused
 31121	session Realm:legacy: dispatcher/unrouted	refused
 31122	session Realm:legacy: dispatcher/unrouted	refused
-31124	session role:WholeRole dispatcher/31124	refused
+31124	economic dispatcher/economic request	refused
 31125	session Realm:legacy: dispatcher/unrouted	refused
 31126	session Realm:legacy: dispatcher/unrouted	refused
 31127	session Realm:legacy: dispatcher/31127	refused
@@ -437,8 +437,8 @@
 32301	economic dispatcher/economic request	refused
 32302	economic dispatcher/economic request	refused
 32303	economic dispatcher/economic request	refused
-32304	session Realm:legacy: dispatcher/unrouted	refused
-32305	session Realm:legacy: dispatcher/unrouted	refused
+32304	economic dispatcher/economic request	refused
+32305	economic dispatcher/economic request	refused
 32306	session Realm:legacy: dispatcher/unrouted	refused
 32307	session Realm:legacy: dispatcher/unrouted	refused
 32308	session Realm:legacy: dispatcher/unrouted	refused
@@ -709,6 +709,9 @@
 77013	session role:WholeRole dispatcher/77013	refused
 77014	session role:WholeRole dispatcher/77014	refused
 77015	session role:WholeRole dispatcher/77015	refused
+77017	session role:WholeRole dispatcher/77017	refused
+77018	session role:WholeRole dispatcher/77018	refused
+77019	session role:WholeRole dispatcher/77019	refused
 82000	economic dispatcher/economic request	refused
 82001	economic dispatcher/economic request	refused
 82002	economic dispatcher/economic request	refused

@@ -73,9 +73,18 @@ public sealed partial class AccountStore : IDisposable
         });
         _economyCatalog = new(() => EconomyCatalog.Load(options.Value.GameDataDir ?? options.Value.DataDir));
         _connectionString = new SqliteConnectionStringBuilder { DataSource = _databasePath, Pooling = false }.ToString();
+        bool closedCleanly = CleanShutdown.Consume(_databasePath);
+        bool created = !File.Exists(_databasePath);
         using var db = OpenBootstrap();
         using (var wal = db.CreateCommand())
         {
+            // A new realm returns the pages retention frees to the disk (ReceiptRetention's incremental vacuum); the mode
+            // only takes before the first table, so an existing file keeps its own until `--vacuum` (DatabaseVacuum).
+            if (created)
+            {
+                wal.CommandText = "PRAGMA auto_vacuum=INCREMENTAL;";
+                wal.ExecuteNonQuery();
+            }
             // WAL (persistent in the file): readers stop blocking the writer, and a commit is an append instead of a
             // rollback-journal round trip (2.9-3.1 ms -> 0.5-0.8 ms per write in the audit's benchmark). synchronous
             // stays FULL (the bundled SQLite default, asserted in the tests): commits survive an OS crash / power loss,
@@ -85,21 +94,25 @@ public sealed partial class AccountStore : IDisposable
         }
         // SQLite gives the WAL and shared-memory files the database file's mode, so they follow it.
         PrivateFiles.Files(_databasePath, _databasePath + "-wal", _databasePath + "-shm");
-        if (options.Value.StartupIntegrityCheck) VerifyStartupIntegrity(db);
+        if (options.Value.StartupIntegrityCheck && (!closedCleanly || options.Value.StartupIntegrityCheckAfterCleanShutdown))
+            VerifyStartupIntegrity(db, options.Value.StartupFullIntegrityCheck);
+        else if (closedCleanly && _log != null) LogStartupCheckSkipped(_log, _databasePath);
         AppliedMigrations = DatabaseMigrations.Migrate(db, _log);
         _writer = new(() => new DbWriter(_connectionString, AccessMetrics, _metrics, _log)
         {
             RoleWritesCommitted = Snapshots.Committed, Caches = Caches, StandingIssue = ReportStandingEconomyIssue,
             TerminalFault = HandleWriterTerminalFault,
+            CommitDelayMs = Math.Clamp(options.Value.Testing.WriterCommitDelayMs, 0, 1000),
+            CacheMegabytes = Math.Clamp(options.Value.WriterCacheMegabytes, 8, 8192),
         });
         _readers = new(() => new DbReadPool(_databasePath, AccessMetrics, _metrics, _log));
         _panelReaders = new(() => new DbReadPool(_databasePath, AccessMetrics, _metrics, _log, workerCount: 2, threadPrefix: "ro3-db-panel"));
     }
 
-    private void VerifyStartupIntegrity(SqliteConnection db)
+    private void VerifyStartupIntegrity(SqliteConnection db, bool full)
     {
         using var check = db.CreateCommand();
-        check.CommandText = "PRAGMA integrity_check(5)";
+        check.CommandText = full ? "PRAGMA integrity_check(5)" : "PRAGMA quick_check(5)";
         using var reader = check.ExecuteReader();
         var rows = new List<string>();
         while (reader.Read()) rows.Add(reader.GetString(0));
@@ -109,8 +122,15 @@ public sealed partial class AccountStore : IDisposable
         throw new InvalidDataException($"Database startup integrity check failed: {problem}");
     }
 
+    [LoggerMessage(Level = LogLevel.Information, Message = "{DatabasePath} was closed cleanly and is unchanged: the startup integrity check is skipped")]
+    private static partial void LogStartupCheckSkipped(ILogger logger, string databasePath);
+
+    /// <summary>Set by a terminal writer fault: the close that follows is not clean (<see cref="CleanShutdown"/>).</summary>
+    private volatile bool _writerFaulted;
+
     private void HandleWriterTerminalFault(Exception error)
     {
+        _writerFaulted = true;
         if (_lifetime == null) return;
         if (_log != null) LogStoppingOnWriterFault(_log, error);
         _lifetime.StopApplication();
@@ -179,12 +199,22 @@ public sealed partial class AccountStore : IDisposable
     private DbWriter Writer { get { lock (_runtimeGate) { ObjectDisposedException.ThrowIf(_disposed, this); return _writer.Value; } } }
     internal Action<string>? BeforeCommitForTest { get => Writer.BeforeCommitForTest; set => Writer.BeforeCommitForTest = value; }
     internal Action? BeforeGroupCommitForTest { get => Writer.BeforeGroupCommitForTest; set => Writer.BeforeGroupCommitForTest = value; }
+    internal TimeSpan[] WriterCommitRetryDelaysForTest { get => Writer.CommitRetryDelays; set => Writer.CommitRetryDelays = value; }
+    internal bool IsWriterFailed => _writer.IsValueCreated && _writer.Value.IsTerminalFailed;
     private DbReadPool Readers { get { lock (_runtimeGate) { ObjectDisposedException.ThrowIf(_disposed, this); return _readers.Value; } } }
     private DbReadPool PanelReaders { get { lock (_runtimeGate) { ObjectDisposedException.ThrowIf(_disposed, this); return _panelReaders.Value; } } }
     internal async Task<T> WriteAsync<T>(DbPlan plan)
     {
         plan = Prepare(plan);
         T result = await Writer.ExecuteAsync<T>(plan);
+        RecordResolvedCommit(plan, result);
+        return result;
+    }
+    /// <summary>The writer's background lane: durable upkeep that waits for an idle writer (<see cref="DbWriter.ExecuteInBackgroundAsync{T}"/>).</summary>
+    internal async Task<T> WriteInBackgroundAsync<T>(DbPlan plan, Action<TimeSpan>? ran = null)
+    {
+        plan = Prepare(plan);
+        T result = await Writer.ExecuteInBackgroundAsync<T>(plan, ran);
         RecordResolvedCommit(plan, result);
         return result;
     }
@@ -460,6 +490,7 @@ public sealed partial class AccountStore : IDisposable
     {
         plan.ResolveRoleWrites(this);
         FlushStagedFor(plan);
+        ObserveBotWrite(plan);
         var roles = plan.RolePins.Concat(plan.RoleWrites.Select(key => key.RoleId)).Distinct().ToArray();
         if (roles.Length != 0 && plan.ExpectedRevisions is null)
             throw new InvalidOperationException($"Role-writing plan {plan.Label} has no captured lifecycle vector.");
@@ -496,7 +527,7 @@ public sealed partial class AccountStore : IDisposable
         ReadSyncObserved?.Invoke(plan.Label, OnLoop);
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
         try { return Readers.ExecuteLegacySync<T>(plan); }
-        finally { AccessMetrics.LegacyWait(started, OnLoop, label: plan.Label); }
+        finally { AccessMetrics.LegacyWait(started, OnLoop, label: plan.WaitLabel); }
     }
 
     /// <summary>True when the account exists and the password matches (no registration, unlike Login).</summary>
@@ -682,6 +713,8 @@ public sealed partial class AccountStore : IDisposable
                     try { if (_readers.IsValueCreated) _readers.Value.Dispose(); }
                     finally { if (_panelReaders.IsValueCreated) _panelReaders.Value.Dispose(); }
                 }
+                // Reached only when no worker threw; a worker that outlived its stop timeout may still write, so no marker then.
+                if (!_writerFaulted && PersistenceWorkersExited.IsCompletedSuccessfully) CleanShutdown.Write(_databasePath);
             }
         }
         if (_loop?.IsWorkerActive == true)

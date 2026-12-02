@@ -473,7 +473,7 @@ public sealed partial class DailyActivityService : IGameTicker
         // At 05:00 every online role crosses at once (inferred pacing; server tuning): one queued reconciliation per session
         // and at most ResetsPerTick a second, so a big realm's resets spread over seconds instead of saturating the loop.
         int posted = 0;
-        foreach (var session in _sessions.All())
+        foreach (var session in _sessions.Players())
         {
             if (session.Activities.Daily is not { } state || !session.Activities.DailyReady || session.DailyReconcileQueued) continue;
             if (state.DailyEpoch >= daily && state.WeeklyEpoch >= weekly
@@ -516,7 +516,12 @@ public sealed partial class DailyActivityService : IGameTicker
         {
             long seconds = ToUnix(now);
             if (session.Activities.DailyReady && (seconds >= session.Activities.DailyWindowRefreshAt || seconds < session.Activities.DailyWindowSampledAt))
+            {
+                // A timed row that opened since the last window accepts its tracking quest here, not on the next
+                // kill: kill rewards no longer refresh the quests (CharacterInventoryService.QuietKillReward).
+                if (session.Tasks != null) await _tasks.EnsureDailyTrackingCoreAsync(session, TrackingTasks(session));
                 await SyncRowsAsync(session, now);
+            }
             return;
         }
         if (session.Activities.Daily.DailyEpoch < Boundary(now) && BeforeReset is { } settle)

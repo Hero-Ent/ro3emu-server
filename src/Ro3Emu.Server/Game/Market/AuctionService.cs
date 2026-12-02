@@ -81,7 +81,7 @@ public sealed partial class AuctionService(AuctionStore store, RoleStore roles, 
             foreach (var run in (await store.PendingRunsAsync()).Where(r => r.Ready)) await FinalizeDungeonRunAsync(run.Id);
             await ProcessPrebuysAsync();
             foreach (var row in (await store.OpenItemsAsync()).Where(r => r.End <= Now
-                && r.SettlementRecoveryReason.Length == 0))
+                && (r.SettlementRecoveryReason.Length == 0 || SettlesPastDeletedRoles(r))))
                 await SettleAsync(row.Id);
         }
         catch (Exception e) { log.LogError(e, "Auction recovery sweep failed"); }
@@ -109,6 +109,19 @@ public sealed partial class AuctionService(AuctionStore store, RoleStore roles, 
 
     private GameSession? Online(long role) => sessions.ByRole(role) is { } s
         && s.Attachment?.Cancelled != true && ReferenceEquals(s.Owner?.Attachment, s.Attachment) ? s : null;
+    /// <summary>
+    /// A party lot is over once every member who may bid has passed. While members are still inside the run, one who
+    /// left it without bidding counts as passed: the client keeps the lot's panel open and the exit closed for those
+    /// inside until it settles, so a lot left to a member already in town held them for its whole time (reported
+    /// 2026-12-01).
+    /// </summary>
+    private bool EveryonePassed(AuctionStore.Item row)
+    {
+        bool Inside(long role) => row.RunId > 0 && Online(role)?.InstanceId == row.RunId;
+        bool anyoneInside = row.Eligible.Any(Inside);
+        return row.Eligible.All(role => row.GiveUp.Contains(role)
+            || anyoneInside && role != row.Owner && !row.Joined.Contains(role) && !Inside(role));
+    }
     private static DBAuction Personal(RoleStore roles, long role) =>
         roles.LoadAuction(role) is { } saved
             ? DBAuction.Parser.ParseFrom(saved) : new DBAuction();
@@ -343,21 +356,28 @@ public sealed partial class AuctionService(AuctionStore store, RoleStore roles, 
         using (var scope = await EnterSessionAuctionAsync(s, "auction/self-read", role =>
         {
             long? guildId = req.AuctionType == AuctionType.Guild ? guilds.GuildIdOf(role) : null;
-            return ReadKeys(role, store.ItemsOfType(req.AuctionType).Where(r => Visible(s, r, guildId)
-                && (r.Type == AuctionType.Dungeon || r.Joined.Contains(role) || r.Owner == role)));
+            return ReadKeys(role, store.SelfCandidates(req.AuctionType, role).Where(r => SelfListed(r, role) && Visible(s, r, guildId)));
         }))
         {
             long roleId = s.Role!.Id;
             long? guildId = req.AuctionType == AuctionType.Guild ? guilds.GuildIdOf(roleId) : null;
             res = new QuerySelfAuctionRes { AuctionType = req.AuctionType };
-            res.SelfAuctions.Add(store.ItemsOfType(req.AuctionType).Where(r => Visible(s, r, guildId)
-                && (r.Type == AuctionType.Dungeon || r.Joined.Contains(roleId) || r.Owner == roleId))
+            res.SelfAuctions.Add(store.SelfCandidates(req.AuctionType, roleId).Where(r => SelfListed(r, roleId) && Visible(s, r, guildId))
                 .OrderByDescending(r => r.LastBid).Select(r => View(s, r)));
         }
         // The recovered no_decode_default_array client Lua iterates nil for a truly empty repeated field.
         // No valid server-side encoding can force a zero-length repeated field to be present; never mint a dummy row.
         await SendSessionAuctionAsync(s, requestRole, requestLease, Self, res);
     }
+
+    /// <summary>
+    /// A lot the self list (33xxx QuerySelfAuction) shows: every open dungeon lot the role may see, or a lot of another type
+    /// it bid on or owns. A settled dungeon lot stays out (#665): LC_DAL_Auction._updateDungeonAuctionInfo replaces the
+    /// party auction's live "Bidding" list with this one, and settled lots belong to the history DungeonAuctionDoneNtf fills.
+    /// </summary>
+    private static bool SelfListed(AuctionStore.Item r, long role) => r.Type == AuctionType.Dungeon
+        ? r.State != AuctionState.Settled
+        : r.Joined.Contains(role) || r.Owner == role;
 
     public async Task GetAsync(GameSession s, GetAuctionReq req)
     {

@@ -95,7 +95,7 @@ public sealed class PatcherTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Skip = "Hero Saga: o RepositoryClient do Hero nao impoe https (a recusa veio com os canais assinados, #531, nao adotados)")]
     public async Task APlainHttpRepositoryIsRefusedUnlessItIsThisMachine()
     {
         WriteBuild("Game.exe", Random(5000, 90));

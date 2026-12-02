@@ -41,6 +41,15 @@ namespace Ro3Emu.ClientHooks
                     case "time":
                         NightCycle.Command(parts.Length > 1 ? parts[1] : "auto");
                         break;
+                    case "guildoverhead":
+                        GuildOverhead.Command(parts.Length > 1 ? parts[1] : "off");
+                        break;
+                    case "petcamp":
+                        PetCampBonus.Command(parts.Length > 1 ? parts[1] : "");
+                        break;
+                    case "chatcd":
+                        ChatCooldown.Command(parts.Length > 1 ? parts[1] : "");
+                        break;
                     case "panels":
                         Panels();
                         break;

@@ -19,7 +19,7 @@ public sealed class SessionRegistry(ILogger<SessionRegistry> log, Ownership.Owne
     private readonly Dictionary<string, long> _generations = new(StringComparer.Ordinal);
     /// <summary>Copy-on-write snapshot for <see cref="All"/>: tickers enumerate it many times a second; it changes
     /// only on (un)registration.</summary>
-    private volatile GameSession[] _snapshot = [];
+    private volatile GameSession[] _snapshot = [], _players = [];
     private volatile HashSet<GameSession> _members = new(ReferenceEqualityComparer.Instance);
     internal Action<GameSession>? UnregisteredForTest { get; set; }
 
@@ -49,6 +49,13 @@ public sealed class SessionRegistry(ILogger<SessionRegistry> log, Ownership.Owne
         lock (_sync)
         {
             _byAccount.TryGetValue(session.Account!, out previous);
+            if (previous != null && previous != session)
+            {
+                if (previous.Role is { } previousRole && _byRole.TryGetValue(previousRole.Id, out var holder)
+                    && ReferenceEquals(holder, previous))
+                    _byRole.Remove(previousRole.Id);
+                if (ReferenceEquals(previous.Registry, this)) previous.Registry = null;
+            }
             _generations.TryGetValue(session.Account!, out long generation);
             session.AccountGeneration = checked(generation + 1);
             _generations[session.Account!] = session.AccountGeneration;
@@ -63,12 +70,16 @@ public sealed class SessionRegistry(ILogger<SessionRegistry> log, Ownership.Owne
         if ((!oldHandover.IsCompleted || !previous.PredecessorFence.IsCompleted) && owners != null)
             owners.HandoverConflicts++;
         session.PredecessorFence = Task.WhenAll(previous.PredecessorFence, oldHandover);
-        log.LogInformation("{Account} logged in again; closing the older connection {Remote}", session.Account, previous.Channel.Remote);
-        try
+        log.LogInformation("{Account} logged in again; closing the older connection {Remote}", session.Account, previous.Channel?.Remote);
+        if (previous.Channel == null) return;
+        if (previous.ReceivesMessages)
         {
-            await previous.Channel.SendAsync(GameGateServer.DisconnectClient, new DisconnectClientInfo { Reason = ReasonKicked });
+            try
+            {
+                await previous.Channel.SendAsync(GameGateServer.DisconnectClient, new DisconnectClientInfo { Reason = ReasonKicked });
+            }
+            catch (Exception e) { log.LogWarning(e, "Optional replacement kick notice failed for {Account}", session.Account); }
         }
-        catch (Exception e) { log.LogWarning(e, "Optional replacement kick notice failed for {Account}", session.Account); }
         try { await previous.Channel.DisposeAsync(); }
         catch (Exception e) { log.LogWarning(e, "Old connection close failed for {Account}; handover remains active", session.Account); }
     }
@@ -85,12 +96,12 @@ public sealed class SessionRegistry(ILogger<SessionRegistry> log, Ownership.Owne
     {
         lock (_sync)
         {
+            if (session.Role is { } role && _byRole.TryGetValue(role.Id, out var byRole) && ReferenceEquals(byRole, session))
+                _byRole.Remove(role.Id);
+            if (ReferenceEquals(session.Registry, this)) session.Registry = null;
             if (session.Account != null && _byAccount.TryGetValue(session.Account, out var current) && current == session)
             {
                 _byAccount.Remove(session.Account);
-                if (session.Role is { } role && _byRole.TryGetValue(role.Id, out var byRole) && ReferenceEquals(byRole, session))
-                    _byRole.Remove(role.Id);
-                session.Registry = null;
                 Publish();
                 UnregisteredForTest?.Invoke(session);
             }
@@ -139,6 +150,10 @@ public sealed class SessionRegistry(ILogger<SessionRegistry> log, Ownership.Owne
     /// <summary>The registered sessions; an immutable snapshot (callers must not cast and mutate it).</summary>
     public IReadOnlyList<GameSession> All() => _snapshot;
 
+    /// <summary>The registered sessions of real players, without in-process bots: the realm's per-player persistence and
+    /// bookkeeping tickers walk these, so bots never write or recompute saved state. Same snapshot rules as <see cref="All"/>.</summary>
+    public IReadOnlyList<GameSession> Players() => _players;
+
     /// <summary>Whether the session is registered, without walking <see cref="All"/>: combat checks this on every hit.</summary>
     public bool Contains(GameSession session) => _members.Contains(session);
 
@@ -148,5 +163,6 @@ public sealed class SessionRegistry(ILogger<SessionRegistry> log, Ownership.Owne
         GameSession[] all = [.. _byAccount.Values];
         _members = new HashSet<GameSession>(all, ReferenceEqualityComparer.Instance);
         _snapshot = all;
+        _players = Array.FindAll(all, session => !session.IsBot);
     }
 }

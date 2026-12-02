@@ -266,7 +266,7 @@ public sealed partial class GenreService
             next.Equipment.EquipPlans[index] = concrete.EquipPlan.Clone();
             foreach (int slot in next.Equipment.EquipPlans[index].ItemsEquipGrid.Where(kv => kv.Value == 0).Select(kv => kv.Key).ToArray())
                 next.Equipment.EquipPlans[index].ItemsEquipGrid.Remove(slot);
-            if ((code = character.StageEquipmentPlan(next.Equipment, next.Items, index, next.Progress)) != 0) return code;
+            if ((code = character.StageEquipmentPlan(next.Equipment, next.Items, index, next.Progress, s.Role?.Sex ?? 0)) != 0) return code;
         }
         if (concrete.CardPlan != null)
         {
@@ -470,10 +470,14 @@ public sealed partial class GenreService
                         case Equip when concrete.EquipPlan != null && next.Equipment.EquipPlans.ContainsKey(target):
                             {
                                 var copy = concrete.EquipPlan.Clone();
+                                // A two-handed weapon is listed in grids 1 and 2 (CharacterInventoryService.PlanPlacements):
+                                // both resolve to the same owned instance.
+                                var resolved = new Dictionary<long, long>();
                                 foreach (int slot in copy.ItemsEquipGrid.Keys.ToArray())
                                 {
                                     if (copy.ItemsEquipGrid[slot] == 0) { copy.ItemsEquipGrid.Remove(slot); continue; }
-                                    long owned = Own(copy.ItemsEquipGrid[slot]);
+                                    long donor = copy.ItemsEquipGrid[slot];
+                                    if (!resolved.TryGetValue(donor, out long owned)) resolved[donor] = owned = Own(donor);
                                     if (owned == 0) { result = ErrorCodes.ItemMissing; break; }
                                     copy.ItemsEquipGrid[slot] = owned;
                                 }

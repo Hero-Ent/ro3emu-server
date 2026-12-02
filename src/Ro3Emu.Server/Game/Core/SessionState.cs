@@ -12,6 +12,8 @@ public sealed class SessionCombatState
     /// <summary>Buff-owned portions of 2701/2702/2711; 2701 also contains CombatService's fighting bit.</summary>
     public ulong BuffStatusBits { get; set; }
     public ulong ForbiddenBits { get; set; }
+    /// <summary>Until when a Lock skill (_bMovement 0) holds its caster in place: Walk is sent in 2702 meanwhile.</summary>
+    public long CastWalkLockUntilMs { get; set; }
     public ulong StaggerBits { get; set; }
     public HashSet<int> ForbiddenOrdinals { get; } = [];
     /// <summary>Transient configured energy meters; BuffService sends each change as 31334.</summary>
@@ -242,6 +244,11 @@ public sealed class SessionSocialState
     /// changes and character switches like the client's chat panel (guarded by ChatService's lock).
     /// </summary>
     public Dictionary<(string Group, long Runtime), long> ChatDelivered { get; } = [];
+    /// <summary>The client hook asked for 77017: it records and plays chat voice messages itself (ChatService.Voice).</summary>
+    public bool ChatVoice { get; set; }
+    /// <summary>Voice clips and clip fetches this player may still send now (ChatService.Voice).</summary>
+    internal RateBucket? VoiceClips { get; set; }
+    internal RateBucket? VoiceFetches { get; set; }
     /// <summary>Emote favourites, unlocks and idle emote (5006, role blob "emoji_play"); EmojiService.</summary>
     public Romsg.DBEmojiPlayInfo? EmojiPlay { get; set; }
     /// <summary>Chat emoticons unlocked by items (5041, role blob "emoji_info"); EmojiService.</summary>

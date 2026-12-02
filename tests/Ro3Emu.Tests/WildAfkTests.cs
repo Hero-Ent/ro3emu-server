@@ -82,6 +82,39 @@ public sealed class WildAfkTests : IAsyncLifetime
         await Gm(bot, "!quest done 10105090");
     }
 
+    /// <summary>An MVP or boss that targets the player suspends Bonus Time (MvpHate). The targets are collected once per map
+    /// per loop tick, so a target taken or dropped counts from the next tick.</summary>
+    [ClientDataFact]
+    public async Task AnMvpTargetingThePlayerCountsFromTheNextTick()
+    {
+        await using var bot = await InWorld();
+        await Eligible(bot);
+        await Warp(bot, 10111);
+        var data = Service<Ro3Emu.Server.Data.GameData>();
+        var boss = Service<MonsterService>().Template((int)Ro3Emu.Server.Data.Config.NPCConfig.All(data).First(n => n.NPCSubType is 3 or 4
+            && Service<MonsterService>().Template((int)n.Id) != null).Id)!;
+        var afk = Service<WildAfkService>();
+        var loop = Service<GameLoop>();
+        MonsterUnit? mvp = null;
+        await OnLoop(async () =>
+        {
+            var player = Session(bot);
+            mvp = new MonsterUnit
+            {
+                Uid = 990001, SceneEntry = player.SceneEntry, InstanceId = player.InstanceId, X = player.Position.X,
+                Y = player.Position.Y, Z = player.Position.Z, Hp = 1000, Template = boss, Target = player,
+                Group = new SpawnGroup(-1, false, 1, 0, [], []), Home = new SpawnPoint(-1, 0, 0, 0, 0, (int)boss.NpcId),
+            };
+            await Service<World>().AddUnitAsync(mvp);
+        });
+        long tick = await loop.InvokeAsync(() => Task.FromResult(loop.TickSerial));
+        Assert.True(SpinWait.SpinUntil(() => loop.InvokeAsync(() => Task.FromResult(loop.TickSerial)).Result > tick, Wait));
+        Assert.True(await State(bot, afk.MvpAggro));
+        tick = await loop.InvokeAsync(() => { mvp!.Target = null; return Task.FromResult(loop.TickSerial); });
+        Assert.True(SpinWait.SpinUntil(() => loop.InvokeAsync(() => Task.FromResult(loop.TickSerial)).Result > tick, Wait));
+        Assert.False(await State(bot, afk.MvpAggro));
+    }
+
     /// <summary>A player who stopped Bonus Time can turn it back on in town: the switch already stays on when they walk from a
     /// field into town. It waits there suspended and consumes nothing.</summary>
     [ClientDataFact]
@@ -316,8 +349,8 @@ public sealed class WildAfkTests : IAsyncLifetime
             Session(bot).Instances.OdinStatue!.CurLv = statueLevel;
             return Task.CompletedTask;
         });
-        int reduced = await KillYoyoAndReadExp(1);
-        Assert.Equal(21, reduced); // NPCDropConfig env 0: item 100 x30, corrected by 70%.
+        int manual = await KillYoyoAndReadExp(1);
+        Assert.Equal(207, manual); // Bonus Time without Auto Battle: NPCDropConfig env 1, corrected by 70%, no statue.
         if (!bonusTime)
         {
             await bot.SendGameAsync(WildAfkService.Pause, new PauseHighMultiplierTimeReq());
@@ -325,6 +358,30 @@ public sealed class WildAfkTests : IAsyncLifetime
         }
         await Auto(bot, true);
         Assert.Equal(expectedAutoExp, await KillYoyoAndReadExp(2));
+    }
+
+    [ClientDataFact]
+    public async Task FieldKillsRunBonusTimeWithoutTheClientAutoBattle()
+    {
+        await using var bot = await InWorld();
+        await Eligible(bot);
+        await Warp(bot, 10111);
+        Assert.False(await State(bot, s => s.Combat.AutoBattle));
+        await Kill(bot);
+        Assert.False(await State(bot, s => s.Activities.WildAfk!.Info.IsSuspended));
+        Assert.True(await State(bot, s => s.Activities.WildAfk!.LastKillAtMs > 0));
+        await OnOwnedLoop(bot, "AFK manual clock fixture", _ =>
+        {
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var s = Session(bot).Activities.WildAfk!;
+            s.Info.HighMultiplierTimeSeconds = 3600;
+            s.AccountedAtMs = now - 5000;
+            s.LastKillAtMs = now;
+            s.RemainderMs = 0;
+            return Task.CompletedTask;
+        });
+        Assert.Equal(3595, await Query(bot));
+        Assert.False(await State(bot, s => s.Activities.WildAfk!.Info.IsSuspended));
     }
 
     private Task RunningClock(BotClient bot) => OnOwnedLoop(bot, "AFK running fixture", _ =>
@@ -368,6 +425,16 @@ public sealed class WildAfkTests : IAsyncLifetime
         finally { accounts.WriteSyncPlanObserved = null; }
     }
 
+    private async Task LazilyDirtyClock(BotClient bot, Ro3Emu.Server.Game.Persistence.WildAfkPersistence lazy)
+    {
+        var until = DateTime.UtcNow + Wait;
+        while (!await State(bot, s => lazy.IsDirty(s) && s.Activities.WildAfk!.Info.HighMultiplierTimeSeconds < 3600))
+        {
+            if (DateTime.UtcNow > until) throw new TimeoutException("the clock never became lazily dirty");
+            await Task.Delay(50);
+        }
+    }
+
     [ClientDataFact]
     public async Task AKillAndLeavingWriteAClockTheLazySaveHasNotReached()
     {
@@ -380,16 +447,6 @@ public sealed class WildAfkTests : IAsyncLifetime
         var lazy = Service<Ro3Emu.Server.Game.Persistence.WildAfkPersistence>();
         lazy.Interval = TimeSpan.FromHours(1);
         long role = (long)bot.Self!.Uuid;
-        async Task Unsaved()
-        {
-            await RunningClock(bot);
-            var until = DateTime.UtcNow + Wait;
-            while (!await State(bot, s => lazy.IsDirty(s) && s.Activities.WildAfk!.Info.HighMultiplierTimeSeconds < 3600))
-            {
-                if (DateTime.UtcNow > until) throw new TimeoutException("the clock never became lazily dirty");
-                await Task.Delay(50);
-            }
-        }
 
         // The kill's parent reward compares the stored state with memory, and a tick can leave the clock unsaved after the
         // kill's own reconcile: that must not refuse the reward.
@@ -412,11 +469,166 @@ public sealed class WildAfkTests : IAsyncLifetime
         Assert.True(unsavedAtStage);
         Assert.Equal(kills + 1, StoredAfk(role).Info.TodayKillCount);
 
-        await Unsaved();
+        await RunningClock(bot);
+        await LazilyDirtyClock(bot, lazy);
         var session = Session(bot);
         await OnLoop(() => Service<WildAfkService>().LeaveAsync(session));
         Assert.InRange(StoredAfk(role).Info.HighMultiplierTimeSeconds, 3500, 3599);
         Assert.False(await Service<GameLoop>().InvokeAsync(() => Task.FromResult(lazy.IsDirty(session))));
+    }
+
+    [ClientDataFact]
+    public async Task AFieldKillWritesTheUnsavedClockWithItsRewardWithoutALoopWrite()
+    {
+        await using var bot = await InWorld();
+        await Eligible(bot);
+        await Warp(bot, 10111);
+        await Auto(bot, true);
+        await Kill(bot);
+        await Query(bot);
+        var lazy = Service<Ro3Emu.Server.Game.Persistence.WildAfkPersistence>();
+        lazy.Interval = TimeSpan.FromHours(1);
+        long role = (long)bot.Self!.Uuid;
+        await RunningClock(bot);
+        await LazilyDirtyClock(bot, lazy);
+        long kills = StoredAfk(role).Info.TodayKillCount;
+        var accounts = Service<AccountStore>();
+        int loopWrites = 0;
+        accounts.WriteSyncPlanObserved = (plan, onLoop) =>
+        { if (onLoop && plan is Ro3Emu.Server.Accounts.Persistence.RoleBlobWritePlan { Column: "wild_afk" }) Interlocked.Increment(ref loopWrites); };
+        try { await KillRecorded(bot); }
+        finally { accounts.WriteSyncPlanObserved = null; }
+        await Query(bot);
+
+        // #484: the kill no longer waits on a durable clock write of its own; the reward's transaction carries the clock.
+        Assert.Equal(0, loopWrites);
+        var stored = StoredAfk(role).Info;
+        Assert.Equal(kills + 1, stored.TodayKillCount);
+        Assert.InRange(stored.HighMultiplierTimeSeconds, 1, 3599);
+    }
+
+    [ClientDataFact]
+    public async Task AFieldKillWaitsForAnInFlightLazyClockWriteInsteadOfOvertakingIt()
+    {
+        await using var bot = await InWorld();
+        await Eligible(bot);
+        await Warp(bot, 10111);
+        await Auto(bot, true);
+        await Kill(bot);
+        await Query(bot);
+        var lazy = Service<Ro3Emu.Server.Game.Persistence.WildAfkPersistence>();
+        long role = (long)bot.Self!.Uuid;
+        var accounts = Service<AccountStore>();
+        var rewards = Service<RewardService>();
+        var settle = rewards.BeforeAfkKill!;
+        var captured = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int loopWrites = 0;
+        accounts.BeforeLazyWriteForTest = async label =>
+        {
+            if (label != "role/write-blob" || !captured.TrySetResult()) return;
+            await release.Task;
+        };
+        rewards.BeforeAfkKill = (s, monster) => { if (lazy.InFlight(s)) waiting.TrySetResult(); return settle(s, monster); };
+        accounts.WriteSyncPlanObserved = (plan, onLoop) =>
+        { if (onLoop && plan is Ro3Emu.Server.Accounts.Persistence.RoleBlobWritePlan { Column: "wild_afk" }) Interlocked.Increment(ref loopWrites); };
+        try
+        {
+            lazy.Interval = TimeSpan.FromMilliseconds(200);
+            await RunningClock(bot);
+            await captured.Task.WaitAsync(Wait); // a lazy clock write is in flight and held
+            lazy.Interval = TimeSpan.FromHours(1);
+            long kills = StoredAfk(role).Info.TodayKillCount;
+            var kill = KillRecorded(bot);
+            await waiting.Task.WaitAsync(Wait); // the kill reached its stage with the write still in flight
+            release.TrySetResult();
+            await kill;
+            await Query(bot);
+            // The kill awaited the lazy write on the loop instead of overtaking it with a synchronous durable write.
+            Assert.Equal(0, loopWrites);
+            Assert.Equal(kills + 1, StoredAfk(role).Info.TodayKillCount);
+        }
+        finally
+        {
+            release.TrySetResult();
+            accounts.BeforeLazyWriteForTest = null;
+            accounts.WriteSyncPlanObserved = null;
+            rewards.BeforeAfkKill = settle;
+        }
+    }
+
+    [ClientDataFact]
+    public async Task AFieldKillWhoseRewardIsNotCommittedUndoesItsAfkStage()
+    {
+        await using var bot = await InWorld();
+        await Eligible(bot);
+        await Warp(bot, 10111);
+        await Auto(bot, true);
+        await Kill(bot);
+        await Query(bot);
+        await RunningClock(bot);
+        var accounts = Service<AccountStore>();
+        int refused = 0;
+        accounts.BeforeOwnedCommitForTest = label =>
+            label == "economy/monster-kill" && Interlocked.Exchange(ref refused, 1) == 0
+                ? throw new Ro3Emu.Server.Accounts.Persistence.DbQueueFullException("Test-only full writer.")
+                : Task.CompletedTask;
+        try
+        {
+            long uid = 0;
+            Vec3 position = null!;
+            await OnLoop(() =>
+            {
+                var m = Service<World>().Map(Session(bot).WorldScene).Units.OfType<MonsterUnit>().First(m => !m.Dead && m.Template.NpcId == 5000001);
+                m.Hp = 1; m.Moving = false; m.NextRoamMs = long.MaxValue;
+                uid = m.Uid; position = m.Pos;
+                return Task.CompletedTask;
+            });
+            await bot.SendGameAsync(MsgId.Walk, new WalkReq { Pos = position, BStop = true, SpeedRate = 1 });
+            await bot.SendGameAsync(CombatService.UseSkill, new CastSkillReq { SkillId = 1000001, TargetId = uid });
+            Assert.Equal(0, (await Next(bot, CombatService.UseSkill, CastSkillRsp.Parser)).Result);
+            // The refused reward leaves no staged kill behind: it would hold the lazy clock writes for the session.
+            var until = DateTime.UtcNow + Wait;
+            while (Volatile.Read(ref refused) == 0 || !await State(bot, s => s.Activities.WildAfk!.KillsStaged == 0))
+                if (DateTime.UtcNow > until) throw new TimeoutException("the refused kill's AFK stage was not undone");
+        }
+        finally { accounts.BeforeOwnedCommitForTest = null; }
+    }
+
+    [ClientDataFact]
+    public async Task FieldKillsThatOnlyAddCurrencyShareOneBagSyncAfterThePause()
+    {
+        await using var bot = await InWorld();
+        await Eligible(bot);
+        await Warp(bot, 10111);
+        await Auto(bot, true);
+        await Kill(bot);
+        await Query(bot);
+        var options = Service<Microsoft.Extensions.Options.IOptions<Ro3Emu.Server.ServerOptions>>().Value;
+        var rewards = Service<RewardService>();
+        var resolve = rewards.ResolveKillForTest;
+        options.KillBagSyncMs = 1500;
+        rewards.ResolveKillForTest = (_, _) => ([(500, 5)], 10, 0); // Zeny only: no new bag instance
+        try
+        {
+            using var bagSync = bot.Inbox.Expect(e => e.IsGame(CharacterService.ItemsSync));
+            var first = bagSync.WaitAsync(Wait);
+            await KillRecorded(bot);
+            await KillRecorded(bot);
+            // #708: the kills' 5009 is held while they keep coming...
+            Assert.False(first.IsCompleted);
+            var lastKill = DateTime.UtcNow;
+            await first;
+            // ...and goes out once, after the pause.
+            Assert.True(DateTime.UtcNow - lastKill >= TimeSpan.FromMilliseconds(1000), "the bag sync did not wait for the pause");
+            Assert.Equal(0, await Service<GameLoop>().InvokeAsync(() => Task.FromResult(Service<KillBagSync>().HeldCount)));
+        }
+        finally
+        {
+            rewards.ResolveKillForTest = resolve;
+            options.KillBagSyncMs = 2000;
+        }
     }
 
     [ClientDataFact]
@@ -480,7 +692,7 @@ public sealed class WildAfkTests : IAsyncLifetime
     }
 
     [ClientDataFact]
-    public async Task BonusSecondsRewriteTheDailyQuestOnlyWhenAWholeMinutePasses()
+    public async Task BonusTimeMinutesUpdateTheDailyQuestWithoutWritingIt()
     {
         await using var bot = await InWorld();
         await Eligible(bot);
@@ -488,7 +700,7 @@ public sealed class WildAfkTests : IAsyncLifetime
         await Auto(bot, true);
         await Kill(bot);
         long role = (long)bot.Self!.Uuid;
-        long Stored() => DBTaskInfo.Parser.ParseFrom(Service<RoleStore>().LoadTasks(role)!).Infos[500130].CompleteNum[0];
+        byte[] Stored() => Service<RoleStore>().LoadTasks(role)!;
         void Running(long consumedToday, long elapsedMs)
         {
             var s = Session(bot).Activities.WildAfk!;
@@ -497,25 +709,30 @@ public sealed class WildAfkTests : IAsyncLifetime
             s.Info.HighMultiplierTimeSeconds = 3000; s.Info.IsSuspended = false;
             s.LastKillAtMs = now; s.AccountedAtMs = now - elapsedMs; s.RemainderMs = 0;
         }
+        byte[] stored = Stored();
         await OnOwnedLoop(bot, "AFK minute fixture", _ =>
         {
             Running(120, 0);
             return Service<TaskService>().RefreshAsync(Session(bot));
         });
-        long written = Stored();
-        Assert.InRange(written, 120, 121);
+        long shown = await State(bot, s => s.Tasks!.Infos[500130].CompleteNum[0]);
+        Assert.InRange(shown, 120, 121);
+        // The count is read from the AFK state at every login: the minute is not written to the quests (#484).
+        Assert.Equal(stored, Stored());
 
-        await OnOwnedLoop(bot, "AFK seconds fixture", _ => { Running(written, 5000); return Task.CompletedTask; });
+        await OnOwnedLoop(bot, "AFK seconds fixture", _ => { Running(shown, 5000); return Task.CompletedTask; });
         await Query(bot);
-        Assert.True(await State(bot, s => s.Activities.WildAfk!.ConsumedTodaySeconds) >= written + 5);
-        Assert.Equal(written, await State(bot, s => s.Tasks!.Infos[500130].CompleteNum[0]));
-        Assert.Equal(written, Stored());
+        Assert.True(await State(bot, s => s.Activities.WildAfk!.ConsumedTodaySeconds) >= shown + 5);
+        Assert.Equal(shown, await State(bot, s => s.Tasks!.Infos[500130].CompleteNum[0]));
+        await KillRecorded(bot);
+        Assert.Equal(shown, await State(bot, s => s.Tasks!.Infos[500130].CompleteNum[0]));
 
         await OnOwnedLoop(bot, "AFK next minute fixture", _ => { Running(179, 2000); return Task.CompletedTask; });
         await Query(bot);
         await Next(bot, TaskService.TaskInfoSync, DBTaskInfoIncrement.Parser,
             x => x.Infos.TryGetValue(500130, out var q) && q.Inc?.CompleteNum?.All?.Value.Any(n => n >= 180) == true);
-        Assert.True(Stored() >= 180);
+        var written = DBTaskInfo.Parser.ParseFrom(Stored());
+        Assert.True(written.Infos[500130].CompleteNum[0] < 180);
     }
 
     [ClientDataFact]

@@ -15,6 +15,14 @@ public sealed class WorldRoleState
 
 public sealed class WorldSessionState
 {
+    /// <summary>From the start of a scene load (GameSession.SceneLoading) until its EntitySelf is sent: the client has no
+    /// unit for the player yet, so its own attribute changes wait (GameSession.HoldsOwn).</summary>
+    public bool SelfPending { get; set; }
+
+    /// <summary>The scene generation whose 30005 may come once more: a reconnect during its handoff can leave the client
+    /// loading it twice (ReconnectService, SceneService.SceneLoadedAsync, #812). 0 when none.</summary>
+    public long ReloadGeneration { get; set; }
+
     public WorldRoleState Saved { get; set; } = new();
     public bool MiniMap { get; set; }
     public ulong NameBoardLimit { get; set; }
@@ -47,6 +55,12 @@ public sealed class WorldSessionState
     public float WalkDir { get; set; }
     /// <summary>The last accepted walk was a move, not a stop: the client is somewhere along it now.</summary>
     public bool Walking { get; set; }
+    /// <summary>Where the last accepted walk report put the player and how fast it said they went (m/s: the speed
+    /// attribute times its speed rate, as GameAoiSink sends it on): a walk is carried on from there only
+    /// (RaidTrialsService.Where).</summary>
+    public float WalkFromX { get; set; }
+    public float WalkFromZ { get; set; }
+    public float WalkSpeedMps { get; set; }
     /// <summary>EntityBase.teamId on this player's unit: its party (TeamService.SyncUnitTeamAsync), 0 when solo.</summary>
     public long UnitTeamId { get; set; }
     /// <summary>Position before the latest WALK, to tell walks from jumps.</summary>
@@ -147,6 +161,7 @@ public sealed partial class WorldCoreService : IGameTicker
     {
         s.WorldState = new WorldSessionState
         {
+            SelfPending = s.SceneLoading, // the login's scene load started before this state
             Saved = _roles.LoadWorldState(s.Role!.Id) is { } saved
                 ? JsonSerializer.Deserialize<WorldRoleState>(saved) ?? new() : new(),
         };
@@ -226,6 +241,21 @@ public sealed partial class WorldCoreService : IGameTicker
             await VisitsAsync(s);
         }
         if (!CurrentScene()) return;
+        // A session without a client (an in-process bot) gets no snapshot built.
+        if (s.ReceivesMessages) await SendAoiTotalAsync(s);
+        if (!CurrentScene()) return;
+        await SyncFightAsync(s, true);
+        if (!CurrentScene()) return;
+        await BoardsAsync(s);
+        if (!CurrentScene()) return;
+        await SceneVariablesAsync(s);
+        if (!CurrentScene()) return;
+        if (s.WorldState.CustomData.Count > 0) await s.SendGameAsync(CustomAll, new CustomDataChange
+        { EntityId = s.Role!.Id, CustomDatas = { s.WorldState.CustomData.Values } });
+    }
+
+    private async Task SendAoiTotalAsync(GameSession s)
+    {
         // LC_Scene_Sync._syncAOIInfos indexes #aoi_data; keep at least self in a full snapshot.
         var info = new AoIInfoTotal { AoITickMs = 50, TickNowMs = (ulong)Now };
         info.AoiData.Add(new AoIInfoSingle { EntityUuid = (ulong)s.Role!.Id });
@@ -241,15 +271,6 @@ public sealed partial class WorldCoreService : IGameTicker
             info.EntityTypes[(ulong)unit.Uid] = unit.Entity().EntityType;
         }
         await s.SendGameAsync(AoiInfo, info);
-        if (!CurrentScene()) return;
-        await SyncFightAsync(s, true);
-        if (!CurrentScene()) return;
-        await BoardsAsync(s);
-        if (!CurrentScene()) return;
-        await SceneVariablesAsync(s);
-        if (!CurrentScene()) return;
-        if (s.WorldState.CustomData.Count > 0) await s.SendGameAsync(CustomAll, new CustomDataChange
-        { EntityId = s.Role!.Id, CustomDatas = { s.WorldState.CustomData.Values } });
     }
 
     public async Task LeavingAsync(GameSession s)
@@ -474,7 +495,8 @@ public sealed partial class WorldCoreService : IGameTicker
         var boards = new Dictionary<GameSession, EntityNameBoard>();
         foreach (var s in _sessions.All().Where(Ready))
         {
-            await BoardsAsync(s, boards);
+            // Name boards are what a client draws; a session without one gets none built.
+            if (s.ReceivesMessages) await BoardsAsync(s, boards);
             if (s.WorldState.MiniMap) await MiniMapSnapshotAsync(s);
             if (s.WorldState.Flying && (!CanFly(s) || MountFlightLost(s))) await ForceLandAsync(s);
             if (s.WorldState.TemporaryLeaveUntilMs > 0 && s.WorldState.TemporaryLeaveUntilMs <= Now) await ForceLeaveAsync(s);
@@ -504,7 +526,7 @@ public sealed partial class WorldCoreService : IGameTicker
     public async Task ToSelfAndViewersAsync(GameSession s, uint id, IMessage body)
     {
         var prepared = new PreparedMessage(id, body);
-        await s.SendPreparedAsync(prepared);
+        if (!s.HoldsOwn(id)) await s.SendPreparedAsync(prepared);
         foreach (var p in _world.Viewers(s)) await p.SendPreparedAsync(prepared);
     }
 

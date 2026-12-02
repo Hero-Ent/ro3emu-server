@@ -133,8 +133,13 @@ public sealed partial class CombatEffectsService
         }
         if (Script(row) == "VenomSplasher") { await PlantDynamiteAsync(s, action); return; }
         if (Script(row) == "BombSuicide1") { await EnergyReleaseAsync(s, action); return; }
-        if (Script(row) == "AxeLeapAttack") { await HighEnergyTakeOffAsync(s, action); return; }
-        if (Script(row) == "huixuanshizizhan") { await ApplyEffectsAsync(s, WithRow(action, await CrossRipperRowAsync(s, row)), action.Request.TargetPos ?? action.Origin); return; }
+        // High-Energy Impact and its Melody forms (Soul Echo): the take-off rows, each landing ten rows up.
+        if (Script(row) is "AxeLeapAttack" or "AxeLeapAttackS1BD1" or "AxeLeapAttackS1BD2") { await HighEnergyTakeOffAsync(s, action); return; }
+        if (Script(row) is "huixuanshizizhan" or "huixuanshizizhanS1") // its Graffiti Mastery form (Soul Echo) spends the blades too
+        {
+            await ApplyEffectsAsync(s, WithRow(action, await CrossRipperRowAsync(s, row)), action.Request.TargetPos ?? action.Origin);
+            return;
+        }
         await ApplyEffectsAsync(s, action, action.Request.TargetPos ?? action.Origin, impact: impact);
     }
 
@@ -719,6 +724,26 @@ public sealed partial class CombatEffectsService
     /// stayed until a walk and the auto attack stopped after one swing (in-game 22.10, Assassin with a dagger). It is
     /// published in the trigger's session, as one more hit of that swing (inferred, as Hero Saga's Double Attack did).
     /// </summary>
+
+    private IEnumerable<GameSession> AlliesAround(GameSession s, JsonElement row, string script, Vec3 around, Func<GameSession, bool> inArea) =>
+        _world.PlayersIn(s.WorldScene).Where(p => !p.Dead && (Relation(row, true, p == s) || ReachesAlliesDespiteSelector(script))
+                && (!PartyOnly(script) || p == s || IsSameParty(s, p)) && inArea(p))
+            .OrderBy(p => OutsideThePartyAsLast(s, p, script)).ThenBy(p => Distance(p.Position, around))
+            .Take(FieldTargets(row) is > 0 and var fieldTargets ? fieldTargets : (int)Math.Max(1, new SkillConfig(row).TargetMax));
+
+    /// <summary>
+    /// The players a buff row cast by <paramref name="s"/> on itself would reach, its party members among them only
+    /// (#643): the caster for a single-target row, else the ones <see cref="AlliesAround"/> picks around the caster.
+    /// </summary>
+    internal IEnumerable<GameSession> PartyRecipientsOfSelfCast(GameSession s, JsonElement row)
+    {
+        var skill = new SkillConfig(row);
+        if (skill.Release == SkillRelease.Lock) return [s];
+        float radius = (skill.Range.FirstOrDefault() is > 0 and var cm ? cm : 0) / 100f;
+        return AlliesAround(s, row, Script(row), s.Position, p => p == s || radius > 0 && Distance(p.Position, s.Position) <= radius)
+            .Where(p => p == s || IsSameParty(s, p)).Append(s).Distinct();
+    }
+
     private long ExtraSession(GameSession s, JsonElement row) =>
         _resolving.Value is { } trigger && trigger.OwnerId == s.Role?.Id
             && new SkillConfig(trigger.Row).Id == new SkillConfig(row).Id ? trigger.Id : NextSessionId();
@@ -740,8 +765,13 @@ public sealed partial class CombatEffectsService
     /// and + 79 (Silence: 9023 kind 6, 9065 kind 56, 9084 kind 85). (inferred) A cleanse removes the copies too. A buff with
     /// _iDisperse 0 stays, as for a dispel (BuffService.DispelControlsAsync): a boss's Frozen 4115501 is one.</summary>
     internal static bool Cleanses(int[] kinds, BuffConfig buff) =>
-        buff.Type == 2 && buff.Disperse != 0
-        && buff.BuffCategory is [var kind, ..] && kinds.Any(k => kind == k || kind == k + 50 || kind == k + 79);
+        buff.Type == 2 && buff.Disperse != 0 && OfKind(kinds, buff);
+
+    private static bool OfKind(int[] kinds, BuffConfig buff) =>
+        buff.BuffCategory is [var kind, ..] && kinds.Any(k => kind == k || kind == k + 50 || kind == k + 79);
+
+    /// <summary>A Poisoned debuff or one of its copies (903001 kind 1, 907201 kind 51, 909101 kind 80), whether or not it can be dispelled.</summary>
+    internal static bool Poisons(BuffConfig buff) => buff.Type == 2 && OfKind([PoisonedKind], buff);
 
     /// <summary>
     /// An extra cast of a SkillConfig row on monsters the caller chose, through the ordinary effect path (damage, kills,
@@ -835,7 +865,10 @@ public sealed partial class CombatEffectsService
 
     /// <summary>"Gain [Endure] while casting this skill" with no row in _kBuff1 (Flowing Shadow, Shadow Guard): its text links buff 903101.</summary>
     private const int EndureBuff = 903101;
-    private static bool EndureWhileCasting(string script) => script is "yingliu" or "yingliuS1" or "qianying";
+    // "Gain [Endure] while casting this skill": Flowing Shadow, Thousand Shadows, Shadow Loop and Shadow Guard, and the S1
+    // forms Freestyle Rap switches them to, which keep the text.
+    private static bool EndureWhileCasting(string script) => script is "yingliu" or "yingliuS1" or "qianying" or "qianyingS1"
+        or "chuanying" or "chuanyingS1" or "yuyingjie" or "yuyingjieS1";
 
     private int PilesFor(int buffId, int enemiesHit) => BuffConfig.Get(_data, buffId) is { MaxStack: > 1 } buff && SkillShieldRules.IsShield(buff)
         ? (int)Math.Clamp(enemiesHit, 1, buff.MaxStack) : 1;
@@ -863,8 +896,7 @@ public sealed partial class CombatEffectsService
     /// in front of it: the 1 m is (inferred) from Charge_Attack's "a point @{2} m in front of the designated ST enemy" and
     /// its _kDescData 1. Warg Strike's 1331203 and Warg Hunt (Ranged)'s 1333014 are in no m_kShows entry, so the move is the
     /// server's; each row's first attack point meets its charge gfx (fx_skill_wugstrike_02 at 0, fx_skill_wugdash_01 at 0.133).
-    /// Not here: Axe Tornado's
-    /// enhanced form (AxeTornadoProS1BD2) pulls only under Enhance; knock-ups (Sonic Burst, Energy Release) move nobody.
+    /// Not here: knock-ups (Sonic Burst, Energy Release) move nobody.
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, (DisplaceKind Kind, int DescIndex, float Metres)> Displacements =
         new Dictionary<string, (DisplaceKind, int, float)>
@@ -909,6 +941,7 @@ public sealed partial class CombatEffectsService
             ["MoonSlasher2"] = (DisplaceKind.TargetPull, -1, 1),          // Spear Formation - Crescent Moon: "pulls the targets closer"
             ["MoonSlasher2s1"] = (DisplaceKind.TargetPull, -1, 1),
             ["AxeTornadoProS1BD1"] = (DisplaceKind.TargetPull, -1, 1),    // "pulling them toward the tornado's center" (around you)
+            ["AxeTornadoProS1BD2"] = (DisplaceKind.TargetPull, -1, 1),    // Melody Tidal Wave's, with Melody Hurricane's pull
             ["AxeLeapAttackS1BD2"] = (DisplaceKind.TargetPull, -1, 1),    // "pulling them toward the center of the attack" (below you)
             ["AxeLeapAttack2S1BD2"] = (DisplaceKind.TargetPull, -1, 1),
             ["QunTiShouShu"] = (DisplaceKind.TargetPull, -1, 1),          // AoE Surgery: "Aliot pulls in up to ${2} enemies"
@@ -946,6 +979,7 @@ public sealed partial class CombatEffectsService
         ["MoonSlasher2"] = 1234212,
         ["MoonSlasher2s1"] = 1234212,
         ["AxeTornadoProS1BD1"] = 1234212,
+        ["AxeTornadoProS1BD2"] = 1234212,
         ["AxeLeapAttackS1BD2"] = 1234212,
         ["AxeLeapAttack2S1BD2"] = 1234212,
         ["QunTiShouShu"] = 1234212,
@@ -1229,15 +1263,15 @@ public sealed partial class CombatEffectsService
     /// <summary>
     /// A knockback or pull of a player along the line from (<paramref name="fromX"/>, <paramref name="fromZ"/>): a push of
     /// <paramref name="go"/> m away, or with a negative value a pull that stops that far in front of the source (31112,
-    /// MoveType 2, on the effect's curve). Shared by boss skills and PvP hits.
+    /// MoveType 2, on the effect's curve), from the player's place or <paramref name="from"/>. Shared by boss skills and PvP hits.
     /// </summary>
-    private async Task KnockPlayerAsync(GameSession p, float fromX, float fromZ, float go, int skillId, int effectId, int ms)
+    internal async Task KnockPlayerAsync(GameSession p, float fromX, float fromZ, float go, int skillId, int effectId, int ms, Vec3? from = null)
     {
         if (p.Dead || p.SceneLoading || p.Role is not { } role || _buffs.ResistsDisplacement(p)) return;
-        float dx = p.Position.X - fromX, dz = p.Position.Z - fromZ, length = MathF.Sqrt(dx * dx + dz * dz);
+        var start = (from ?? p.Position).Clone();
+        float dx = start.X - fromX, dz = start.Z - fromZ, length = MathF.Sqrt(dx * dx + dz * dz);
         if (length < 0.001f || go < 0 && length <= -go) return;
         float distance = go >= 0 ? go : -(length + go);
-        var start = p.Position.Clone();
         var end = WalkableEnd(p.SceneEntry, start, dx / length * distance, dz / length * distance);
         await ToPlayerAndViewersAsync(p, SkillMove, new SkillStartMoveNotify
         {
@@ -1364,7 +1398,8 @@ public sealed partial class CombatEffectsService
             var owner = unit.OwnerSession;
             if (Now >= unit.ExpiresMs || owner.Role?.Id != unit.OwnerId || owner.SceneLoading || owner.Dead
                 || owner.WorldScene != unit.WorldScene || owner.SceneGeneration != unit.Cast.SceneGeneration
-                || !ReferenceEquals(owner.Attachment, unit.Cast.Attachment) || unit.Cast.Attachment?.Cancelled == true)
+                || !ReferenceEquals(owner.Attachment, unit.Cast.Attachment) || unit.Cast.Attachment?.Cancelled == true
+                || Bots.BotBrain.Sleeps(owner)) // a sleeping solo-world bot's field or trap ends with its map's sleep
             {
                 await RemoveSkillObjectAsync(unit);
                 return;
@@ -1396,6 +1431,7 @@ public sealed partial class CombatEffectsService
         s.Attack = null;
         if (s.SkillCast is { } cast) cast.Cancelled = true;
         s.SkillCast = null;
+        await _buffs.EndCastHoldAsync(s);
         foreach (var unit in s.Combat.SkillObjects.ToArray()) await RemoveSkillObjectAsync(unit);
     }
 
@@ -1414,12 +1450,17 @@ public sealed partial class CombatEffectsService
         return true;
     }
 
-    /// <summary>The event players a cast can hit: its area's, a guardian's own area selection, or its locked target.</summary>
-    private GameSession[] EffectPlayerTargets(GameSession s, ActiveSkillCast action, Vec3 center) =>
-        GameData.Int(action.Row, "_iRangeType") == SkillRelease.Area && (PetCombatService.IsGuardianEffect(action.Row) || !LocksItsTarget(action.Row))
-            ? PetCombatService.IsGuardianEffect(action.Row) ? PetCombat.GuardianPlayerTargets(s, action, center) : EventAreaTargets(s, action.Row)
-            : EventTarget(s, action.Request.TargetId) is { } eventTarget
-                && PlayerDistance(s, eventTarget) <= Range(action.Row) + 1.5f ? [eventTarget] : [];
+    /// <summary>The event players a cast can hit: a guardian's own area selection, its text area's (as for monsters), its area's, or
+    /// its locked target.</summary>
+    private GameSession[] EffectPlayerTargets(GameSession s, ActiveSkillCast action, Vec3 center)
+    {
+        bool area = GameData.Int(action.Row, "_iRangeType") == SkillRelease.Area;
+        if (area && PetCombatService.IsGuardianEffect(action.Row)) return PetCombat.GuardianPlayerTargets(s, action, center);
+        if (PlayersByText(s, action, center) is { } byText) return byText;
+        if (area && !LocksItsTarget(action.Row)) return EventAreaTargets(s, action.Row);
+        return EventTarget(s, action.Request.TargetId) is { } eventTarget && PlayerDistance(s, eventTarget) <= Range(action.Row) + 1.5f
+            ? [eventTarget] : [];
+    }
 
     /// <summary>One monster's damage from a player's cast: the hit, the guardian factors, the shared adjusters and a
     /// guardian's resistance changes. A guardian's fixed hit takes only its direct-damage factor.</summary>
@@ -1440,7 +1481,8 @@ public sealed partial class CombatEffectsService
             foreach (var modifier in DamageAdjusters.Handlers) amount = Math.Max(0, modifier(s, target, row, result, amount));
             foreach (var extra in ExtraHitDamage.Handlers) amount += Math.Max(0, extra(s, target, row, amount));
         }
-        return (PetCombatService.ApplyPetSupportResistance(amount, _buffs.UnitCombatAttributes(target), row, attacker.Element), result);
+        // The target's debuffs (damage taken, element resistances) are in its fighter's attributes, which Damage read.
+        return (amount, result);
     }
 
     /// <summary>Targets already slowed before this cast. Only Kuang Feng Xi Juan's second slow depends on that, so no

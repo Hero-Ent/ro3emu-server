@@ -231,13 +231,13 @@ public sealed partial class PowerService : IGameTicker
 
     private PowerUnit EquipRefine(GameSession s, IEnumerable<InvItem> worn) => new()
     {
-        NormalPower = worn.Select(i => i.Grid).Distinct()
+        NormalPower = _character.WornGrids(worn)
             .Sum(g => _character.RefineRow(g, s.Profile.EquipLevels.Refine.GetValueOrDefault(g)) is { } row ? new RefiningTable(row).Power : 0)
             + RefineResonance(s),
         SeasonPower = _seasonRefine.ActiveGroups(s).Sum(group => new RefiningSeasonAttrConfig(group).SeasonPower),
     };
 
-    private long EquipStrengthen(GameSession s, IEnumerable<InvItem> worn) => worn.Select(i => i.Grid).Distinct()
+    private long EquipStrengthen(GameSession s, IEnumerable<InvItem> worn) => _character.WornGrids(worn)
         .Sum(g => _character.StrengthenRow(g, s.Profile.EquipLevels.Strength.GetValueOrDefault(g)) is { } row ? new StrengthenTable(row).Power : 0)
         + StrengthenResonance(s);
 
@@ -318,11 +318,13 @@ public sealed partial class PowerService : IGameTicker
         }
     }
 
-    /// <summary>A gear plan: rank, refine and strengthen of the pieces it places (inferred aggregation).</summary>
+    /// <summary>A gear plan: rank, refine and strengthen of the pieces it places (inferred aggregation). A two-hander
+    /// listed again in grid 2 is the grid 1 weapon and counts once (CharacterInventoryService.IsTwoHandRepeat).</summary>
     private PowerUnit EquipPlan(GameSession s, DBEquipPlan plan)
     {
         var placed = plan.ItemsEquipGrid.Where(p => p.Value != 0 && p.Key is >= 1 and <= EquipGrids)
-            .Select(p => (Grid: p.Key, Item: s.Items.FirstOrDefault(i => i.Guid == p.Value))).Where(p => p.Item != null)
+            .Select(p => (Grid: p.Key, Item: s.Items.FirstOrDefault(i => i.Guid == p.Value)))
+            .Where(p => p.Item != null && !CharacterInventoryService.IsTwoHandRepeat(_data, plan, p.Grid, p.Item.Guid, p.Item.Entry))
             .Select(p => { var copy = p.Item!.Clone(); copy.Grid = p.Grid; return copy; }).ToList();
         var rank = EquipRank(s, placed);
         var refine = EquipRefine(s, placed);
@@ -408,7 +410,7 @@ public sealed partial class PowerService : IGameTicker
 
     private void Queue(GameSession s)
     {
-        if (Live(s)) _dirty.Add(s);
+        if (Live(s) && !s.IsBot) _dirty.Add(s); // a bot's power record is never saved
     }
 
     /// <summary>
@@ -420,7 +422,7 @@ public sealed partial class PowerService : IGameTicker
     {
         if (time.Now - _lastProbe < ProbeEvery) return;
         _lastProbe = time.Now;
-        var all = _sessions.All();
+        var all = _sessions.Players();
         var probe = new HashSet<GameSession>(_dirty);
         _dirty.Clear();
         if (all.Count > 0)

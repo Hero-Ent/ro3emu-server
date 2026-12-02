@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Romsg;
 using Ro3Emu.Server.Data;
+using Ro3Emu.Server.Data.Config;
 
 namespace Ro3Emu.Server.Game;
 
@@ -19,7 +20,7 @@ public sealed partial class FunctionService
     private const int CondBaseLevel = 1002, CondTowerFloor = 1014, CondJobRank = 1019, CondRoleHasTask = 1101,
         CondLearnedSkill = 1102, CondServerStage = 3031, CondServerStage2 = 3030, CondQuestDone = 4004, CondItemCount = 1020;
     private const int CondJourneyAttr = 15100, CondJourneyDialogue = 15101;
-    private const int CondGuildPosition = 9007;
+    private const int CondGuildPosition = 9007, CondGuildBuildingLevel = 9008;
     private const int CondChickenRank = 6508;
 
     private readonly GameData _data;
@@ -36,6 +37,8 @@ public sealed partial class FunctionService
         this._seasons = seasons;
         this._clock = clock;
         character.ProgressHandlers.Subscribe(SyncAsync);
+        // CondItemCount conditions (functions, talent trees, quests) count these items.
+        character.WatchStateEntries(() => LCConditionList.All(data).SelectMany(row => row.SubConditionValues(CondItemCount)));
         // LC_DAL_ServerInfo.PackServerBasicInfo: iOpenDayCount (the server level and EXP catch-up read it).
         character.ServerDay = ServerDay;
     }
@@ -44,20 +47,47 @@ public sealed partial class FunctionService
     public int ServerDay() =>
         (int)Math.Clamp(Math.Floor((_clock.GetUtcNow().ToUnixTimeSeconds() - _seasons.StartTime) / 86400d) + 1, int.MinValue, int.MaxValue);
 
-    public Task SyncAsync(GameSession session) => session.Profile.DeferFunctionSync ? Task.CompletedTask
-        : CharacterService.SyncAsync(session, FunctionOpenSync, Build(session));
+    /// <summary>5056. A quest flush after every kill asks for it; when the open set is what the client was last sent,
+    /// nothing is built and only the version advances, as an empty change does (CharacterService.SyncAsync).</summary>
+    public Task SyncAsync(GameSession session)
+    {
+        if (session.Profile.DeferFunctionSync) return Task.CompletedTask;
+        if (session.Synced.GetValueOrDefault(FunctionOpenSync) is FunctionOpenInfo sent && SameOpenSet(session, sent))
+        {
+            CharacterService.NextVersion(session, FunctionOpenSync);
+            return Task.CompletedTask;
+        }
+        return CharacterService.SyncAsync(session, FunctionOpenSync, Build(session));
+    }
 
     public FunctionOpenInfo Build(GameSession session)
     {
         var info = new FunctionOpenInfo();
-        foreach (var row in _data.Table("FunctionConfig").Values)
-        {
-            long id = GameData.Int(row, "_iID");
-            // To-Do/Dodo read 5004 and 5059 immediately on unlock; hold only these two until daily login sync.
-            if (id > 0 && (session.Activities.DailyReady || id is not (25 or 5902))
-                && IsOpen(session, id)) info.FunctionOpenInfos[id] = true;
-        }
+        foreach (long id in FunctionIds)
+            if (Shown(session, id)) info.FunctionOpenInfos[id] = true;
         return info;
+    }
+
+    /// <summary>FunctionConfig's ids in table order, read once: every kill's quest flush walks them.</summary>
+    private long[] FunctionIds => _functionIds ??= [.. _data.Table("FunctionConfig").Values.Select(row => GameData.Int(row, "_iID"))];
+    private long[]? _functionIds;
+
+    /// <summary>A function the client is told is open. To-Do/Dodo read 5004 and 5059 immediately on unlock; hold only these
+    /// two until the daily login sync.</summary>
+    private bool Shown(GameSession session, long id) =>
+        id > 0 && (session.Activities.DailyReady || id is not (25 or 5902)) && IsOpen(session, id);
+
+    /// <summary><see cref="Build"/> would give exactly <paramref name="sent"/>: every shown function is there, and nothing else.</summary>
+    private bool SameOpenSet(GameSession session, FunctionOpenInfo sent)
+    {
+        int shown = 0;
+        foreach (long id in FunctionIds)
+        {
+            if (!Shown(session, id)) continue;
+            if (!sent.FunctionOpenInfos.TryGetValue(id, out bool open) || !open) return false;
+            shown++;
+        }
+        return shown == sent.FunctionOpenInfos.Count;
     }
 
     /// <summary>A FunctionConfig row's open condition holds (a function without a row is not gated).</summary>
@@ -81,6 +111,10 @@ public sealed partial class FunctionService
     /// level 999 in this export) decides them; null leaves the condition to the table.
     /// </summary>
     public Func<GameSession, long, bool?>? ConditionOverride { get; set; }
+
+    /// <summary>The level of a building of the session's guild (GuildBuildingsInfo[type].iLevel), null when the session has no
+    /// guild or the guild no such building. GuildService sets it.</summary>
+    public Func<GameSession, long, long?>? GuildBuildingLevel { get; set; }
 
     /// <summary>An LC_ConditionList entry (also TaskConfig._iCondition): every sub-condition holds.</summary>
     public bool ConditionMet(GameSession session, long conditionId)
@@ -126,6 +160,10 @@ public sealed partial class FunctionService
                 // packs are [9007,6,3], Guild Master to Vice Guild Master. No guild: false.
                 CondGuildPosition => session.Guild is { GuildId: > 0 } guild && d.GetArrayLength() >= 3
                     && Compare(param, guild.Official, (long)(GameData.Number(d[2]) ?? 0)),
+                // LC_InteractCondition.CheckGuildBuildingLevel [9008, building, op, level] (:2908-2950): the guild's
+                // GuildBuildingsInfo[building].iLevel compared with the operator table; no guild or building: false.
+                CondGuildBuildingLevel => d.GetArrayLength() >= 4 && GuildBuildingLevel?.Invoke(session, param) is { } built
+                    && Compare((long)(GameData.Number(d[2]) ?? 0), built, (long)(GameData.Number(d[3]) ?? 0)),
                 // LC_InteractCondition.CheckChickenRankLevel [6508, op, rank] (:2096-2119): the Survivor Battle rank
                 // (LC_ChickenHelper.GetCurRankInfo) against the rank, 1 >=, 2 <=, 3 ==.
                 CondChickenRank => d.GetArrayLength() >= 3 && session.Instances.TimedBattle is { } battle

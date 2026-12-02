@@ -54,15 +54,48 @@ public sealed partial class CharacterInventoryService
 
     private readonly Dictionary<string, (JsonElement Row, long Grids, long Level)[]> _resonanceRows = [];
 
+    /// <summary>
+    /// The resonance tier reached: _kRequest [grids, level] counts the grids 1-7 whose level is at least that and that wear
+    /// a piece, as the resonance panel counts them (UI_Sys_StrengthenResonancePanelCtrl._canActivateEffect reads
+    /// GetEquipGearDataByGridType before the level). A grid keeps its level while empty, but counts again only when worn.
+    /// A two-handed weapon wears grid 2 too (<see cref="WornGrids"/>).
+    /// </summary>
     internal JsonElement? ResonanceRow(GameSession session, string table)
     {
         var levels = table.StartsWith("Strengthen", StringComparison.Ordinal) ? session.Profile.EquipLevels.Strength : session.Profile.EquipLevels.Refine;
+        var worn = WornGrids(session.Items.Where(i => i.Pack == 2));
         JsonElement? best = null;
         foreach (var (row, grids, level) in ResonanceRows(table))
         {
-            if (Enumerable.Range(1, EquipInfoSlots).Count(g => levels.GetValueOrDefault(g) >= level) >= grids) best = row;
+            if (Enumerable.Range(1, EquipInfoSlots).Count(g => worn.Contains(g) && levels.GetValueOrDefault(g) >= level) >= grids) best = row;
         }
         return best;
+    }
+
+    /// <summary>
+    /// The grids 1-7 that wear a piece, whose levels (StrengthenTable, RefiningTable) and resonance count. A two-handed weapon in grid
+    /// 1 wears grid 2 too: LC_DAL_Equipment's 31400 take-on writes it into EquipGearDataMap[ViceHand], and the Strengthen and Refine
+    /// panels show that grid active (their states 0-2, not the "takes effect once the equipment is equipped" 3-5) and let it be
+    /// raised (issue #725). The weapon itself (its attributes, cards, stunts) still counts once.
+    /// </summary>
+    internal HashSet<int> WornGrids(IEnumerable<InvItem> worn)
+    {
+        var items = worn.Where(i => i.Grid is >= 1 and <= EquipInfoSlots).ToList();
+        var grids = items.Select(i => i.Grid).ToHashSet();
+        if (items.Any(i => i.Grid == MainHandGrid && PartOf(i.Entry) == TwoHandPart)) grids.Add(ViceHandGrid);
+        return grids;
+    }
+
+    /// <summary>A plan's grids for the worn pieces: a two-handed weapon in both weapon grids, as the client keeps it
+    /// (LC_SchemeMatchHelper.PutOnEquip; LC_DAL_Equipment rebuilds EquipGearDataMap from it at login and on 31413).</summary>
+    private void RecordWorn(DBEquipPlan plan, IEnumerable<InvItem> worn)
+    {
+        plan.ItemsEquipGrid.Clear();
+        foreach (var item in worn.Where(i => i.Grid > 0 && i.Pack == 2 && i.Grid <= 8))
+        {
+            plan.ItemsEquipGrid[item.Grid] = item.Guid;
+            if (item.Grid == MainHandGrid && PartOf(item.Entry) == TwoHandPart) plan.ItemsEquipGrid[ViceHandGrid] = item.Guid;
+        }
     }
 
     internal int Resonance(GameSession session, string table) => ResonanceRow(session, table) is { } row ? (int)GameData.Int(row, "_iEffectLev") : 0;
@@ -128,6 +161,20 @@ public sealed partial class CharacterInventoryService
 
     internal static IEnumerable<InvItem> Equipped(GameSession session) => session.Items.Where(i => i.Grid > 0);
 
+    /// <summary>
+    /// Whether a role may wear the piece, as LC_ItemHelper.CanUseByInfo decides it (the Equip button, CanTakeOn,
+    /// CanEquipToGrid): _iLevelNeed (657), then _kJobNeed without 0 or the career (655), then _iSexNeed other than 0 and
+    /// the role's sex (656). 0 when it may.
+    /// </summary>
+    internal int WearError(int entry, RoleProgress progress, int sex)
+    {
+        if (ItemConfig.Get(data, entry) is not { } item) return ErrorCodes.ItemNoConfig;
+        if (progress.Level < item.LevelNeed) return ErrorCodes.EquipLevel;
+        if (item.JobNeed is { Length: > 0 } jobs && !jobs.Contains(0) && !jobs.Contains(progress.Career)) return ErrorCodes.EquipJob;
+        if (item.SexNeed is var need and not 0 && need != sex) return ErrorCodes.EquipSex;
+        return 0;
+    }
+
     internal JsonElement? EquipRow(int entry) =>
         data.Row("ItemConfig", entry) is { } row && GameData.Int(row, "_iEquipId") is var equipId and > 0 ? data.Row("EquipConfig", equipId) : null;
 
@@ -185,6 +232,9 @@ public sealed partial class CharacterInventoryService
         }
         if (item != null && (int)req.Opr == 0 && IsEquipment(item.Entry) && !IsAppraised(item))
             result = ErrorCodes.EquipNotAppraised;
+        else if (item != null && (int)req.Opr == 0 && item.Grid == 0 && IsEquipment(item.Entry)
+            && WearError(item.Entry, session.Progress!, session.Role?.Sex ?? 0) is var wear and not 0)
+            result = wear; // checked where LC_EquipmentHelper.CanEquipToGrid does: after the appraisal, before the grid
         else if (item != null && (int)req.Opr == 0 && item.Grid == 0 && data.Row("ItemConfig", item.Entry) is { } row && GameData.Int(row, "_iType") == ItemTypeEquip)
         {
             int part = (int)GameData.Int(row, "_iEquipPart");
@@ -225,8 +275,7 @@ public sealed partial class CharacterInventoryService
 
         var plans = session.Profile.EquipmentPlans.Clone();
         var active = plans.EquipPlans[plans.CurrentEquipPlan];
-        active.ItemsEquipGrid.Clear();
-        foreach (var worn in staged.Where(i => i.Grid > 0 && i.Pack == 2 && i.Grid <= 8)) active.ItemsEquipGrid[worn.Grid] = worn.Guid;
+        RecordWorn(active, staged);
         await CommitCharacterAsync(session, "equip", nextItems: staged,
             blobs: new Dictionary<string, byte[]> { ["equip_plans"] = plans.ToByteArray() },
             apply: () => session.Profile.EquipmentPlans = plans);

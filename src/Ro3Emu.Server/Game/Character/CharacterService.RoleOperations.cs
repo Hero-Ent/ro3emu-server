@@ -296,19 +296,23 @@ public sealed partial class CharacterService
             foreach (var (guid, count) in req.ItemGuidCountMap)
             {
                 var item = next.FirstOrDefault(i => i.Guid == guid && i.Grid == 0 && (source == 0 ? i.Pack != 100 : i.Pack == 100));
+                // Hero Saga: a multi-item move skips the items that cannot go and moves the rest; a single one is refused.
                 if (item == null) { if (req.ItemGuidCountMap.Count == 1) { result = ErrorCodes.ItemMissing; break; } continue; }
                 if (count <= 0 || count > item.Stack) { if (req.ItemGuidCountMap.Count == 1) { result = count <= 0 ? ErrorCodes.Parameter : ErrorCodes.ItemsShort; break; } continue; }
-                if (item.IsLocked || TotemService.IsReserved(session, item)) { if (req.ItemGuidCountMap.Count == 1) { result = ErrorCodes.ItemLocked; break; } continue; }
+                // A deployed totem or a worn Soul Echo stays where its plan reads it (EmblemService.Worn finds an echo by
+                // its guid in any pack, so in the cart it kept its stats).
+                if (item.IsLocked || TotemService.IsReserved(session, item) || EmblemService.IsReserved(session, item))
+                { if (req.ItemGuidCountMap.Count == 1) { result = ErrorCodes.ItemLocked; break; } continue; }
                 if (data.Row("ItemConfig", item.Entry) is not { } row) { if (req.ItemGuidCountMap.Count == 1) { result = ErrorCodes.ItemNoConfig; break; } continue; }
                 if (source == 0 && GameData.Int(row, "_kCanCart") == 0) { if (req.ItemGuidCountMap.Count == 1) { result = ErrorCodes.Parameter; break; } continue; }
                 int destination = source == 0 ? 100 : TotemService.IsTotem(data, item.Entry) ? 4
-                    : EmblemService.IsEmblem(data, item.Entry) ? 5 : ConfigPack(row);
+                    : EmblemService.IsEmblem(data, item.Entry) ? 5 : ConfigPack(data, row);
                 int stackLimit = GameData.Int(row, "_iType") == ItemTypeEquip ? 1 : (int)Math.Max(1, GameData.Int(row, "_iStackLimit"));
 
                 long remainingCount = count;
                 if (stackLimit > 1 && (item.Attrs?.Count ?? 0) == 0 && (item.StringAttrs?.Count ?? 0) == 0 && item.Enchantments.Count == 0)
                 {
-                    foreach (var destItem in next.Where(i => i.Grid == 0 && i.Pack == destination && CanStackGrant(i, item.Entry, stackLimit, item.BindType, item.BindExpire)))
+                    foreach (var destItem in next.Where(i => i.Grid == 0 && i.Pack == destination && CanStackGrant(i, destination, item.Entry, stackLimit, item.BindType, item.BindExpire)))
                     {
                         if (remainingCount <= 0) break;
                         int canAdd = Math.Min((int)remainingCount, stackLimit - destItem.Stack);

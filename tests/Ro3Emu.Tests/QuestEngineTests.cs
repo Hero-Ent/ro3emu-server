@@ -167,6 +167,18 @@ public sealed class QuestEngineTests : IAsyncLifetime
     }
 
     [ClientDataFact]
+    public async Task RetiredGuideQuestsDoNotStartOnTheirOwn()
+    {
+        // Guide 306070 "Phantom Realm" and 306080 "Conquer the World": same condition (88000032/33, base level 30), target and
+        // _iTaskRank 306070, GuideConfig row 34 closed. Started as roots they showed one quest twice.
+        await using var bot = await InWorld();
+        await Gm("!lvl 30");
+        await Refresh();
+        Assert.False(await Read(s => s.Tasks!.Infos.ContainsKey(306070)));
+        Assert.False(await Read(s => s.Tasks!.Infos.ContainsKey(306080)));
+    }
+
+    [ClientDataFact]
     public async Task NoviceTrialGrantsExactlySevenExpAndReplaySurvivesRelog()
     {
         long role;
@@ -432,6 +444,7 @@ public sealed class QuestEngineTests : IAsyncLifetime
         var data = Service<GameData>();
         long gear = GameData.Int(data.Table("ItemConfig").Values.First(row => GameData.Int(row, "_iType") == 5
             && GameData.Int(row, "_iEquipPart") == 4 && GameData.Int(row, "_iLevelNeed") >= 20), "_iID");
+        await Gm($"!lvl {GameData.Int(Service<GameData>().Row("ItemConfig", (int)gear)!.Value, "_iLevelNeed")}"); // its _iLevelNeed
         await Gm($"!item {gear} 1");
         long guid = await Read(s => s.Items.First(i => i.Entry == gear).Guid);
         Assert.Equal(0, (await State(1700100)).CompleteNum[0]); // bag ownership is not equipped ownership
@@ -479,6 +492,7 @@ public sealed class QuestEngineTests : IAsyncLifetime
         await using var bot = await InWorld();
         long gear = GameData.Int(Service<GameData>().Table("ItemConfig").Values.First(row => GameData.Int(row, "_iType") == 5
             && GameData.Int(row, "_iEquipPart") == 4 && GameData.Int(row, "_iLevelNeed") >= 20), "_iID");
+        await Gm($"!lvl {GameData.Int(Service<GameData>().Row("ItemConfig", (int)gear)!.Value, "_iLevelNeed")}"); // its _iLevelNeed
         await Gm($"!item {gear} 1");
         long guid = await Read(s => s.Items.First(i => i.Entry == gear).Guid);
         await bot.SendGameAsync(CharacterService.EquipItemOpr, new EquipItemOprReq { ItemGUID = guid, Pos = (EquipGridType)3 });

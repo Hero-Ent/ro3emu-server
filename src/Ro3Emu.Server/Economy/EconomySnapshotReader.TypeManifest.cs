@@ -108,7 +108,9 @@ public static partial class EconomySnapshotReader
     // First-clear rewards: role.dungeons DungeonService.State.FirstPassPaid names the bosses whose _iPartAward was paid;
     // once-only markers, no balance and no asset (the goods are paid by the dungeon/first-pass-award receipt that writes
     // the marker).
-    public const string ExpectedFormatManifestHash = "A3B9A5A255023364DEE38442BB6C94FF0BA8F18DABE3451296A4B3C1A66F47A5";
+    // Treasure hunt: role.activity_runtime AdventureTreasureCursor PendingMonsterScene/X/Y/Z name the map and place a pending
+    // monster was dug up at, where one lost to a restart comes back (#782). A position, no balance and no asset.
+    public const string ExpectedFormatManifestHash = "10422F38F720C51897F1FC39C5B0A777A8391AE1BCA69F567AC0734920D2858F";
     public static string FormatManifestHash => State.FormatManifestHash;
 
     private sealed partial class State

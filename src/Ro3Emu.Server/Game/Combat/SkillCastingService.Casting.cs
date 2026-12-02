@@ -71,15 +71,16 @@ public sealed partial class SkillCastingService
     {
         LegacyOwnerScope? admission = null;
         OwnerNotices? notices = null;
+        // One instant for both: whether the running cast's shown hit lands and whether it yields. Read apart, a press at
+        // the edge of the slack found the hit still ahead, then the cast yielding a millisecond later, and lost the hit.
+        long arrivedMs = Now;
+        await LandShownHitBeforeAdmissionAsync(s, arrivedMs);
         if (s.Owners is { } owners && s.Role is { } role)
             admission = await owners.EnterWithGateAsync("combat/cast", s.SkillCastGate, [ReservationKey.Role(role.Id)]);
         else await s.SkillCastGate.WaitAsync();
         try
         {
-            // One instant for both: whether the running cast's shown hit lands and whether it yields. Read apart, a press at
-            // the edge of the slack found the hit still ahead, then the cast yielding a millisecond later, and lost the hit.
-            long arrivedMs = Now;
-            await LandShownHitAsync(s, arrivedMs);
+            await LandShownHitAsync(s, arrivedMs); // under a wider admission (GM !skill under Realm) it lands here
             using var state = await CharacterService.Lock(s);
             // Complete the runtime admission before any socket send can suspend. Frozen packets
             // retain the original order; an obsolete attachment cannot start a committed cast.
@@ -105,7 +106,7 @@ public sealed partial class SkillCastingService
         if (row is { } trapRow && SceneTrap(s, req, trapRow)) return; // CombatService.SceneTraps: the passage's ant eggs
         var owned = req.OpUnitId == 0 || req.OpUnitId == s.Role?.Id ? null
             : s.Combat.SkillObjects.FirstOrDefault(u => u.Uid == req.OpUnitId && u.WorldScene == s.WorldScene && u.ExpiresMs > Now);
-        int error = s.Role == null || s.Progress == null || s.Dead || s.SceneLoading ? ErrorCodes.SkillBadState
+        int error = s.Role == null || s.Progress == null || s.Dead || s.SceneLoading || Bots.BotBrain.Sleeps(s) ? ErrorCodes.SkillBadState
             : row == null ? ErrorCodes.SkillUnknown
             : req.OpUnitId != 0 && req.OpUnitId != s.Role.Id && owned == null ? ErrorCodes.SkillRequirements
             : !float.IsFinite(req.Face) || req.TargetPos is { } pos && !Finite(pos) ? ErrorCodes.Parameter : 0;
@@ -130,18 +131,21 @@ public sealed partial class SkillCastingService
             else if (req.IsExtraSkill && owned == null && GameData.Int(row.Value, "_iExtraType") == 0) error = ErrorCodes.SkillRequirements;
         }
         var origin = owned?.Pos ?? s.Position;
+        bool counter = false;
         if (error == 0)
         {
             int group = (int)GameData.Int(row!.Value, "_iSkillID"), mode = (int)GameData.Int(row.Value, "_iMode");
-            if (own == null && CooldownEnd(s, group, mode) > Now) error = ErrorCodes.SkillCooldown;
+            counter = own == null && _combat.CountersBlock(s, row.Value);
+            if (own == null && CooldownEnd(s, group, mode) > Now && !counter) error = ErrorCodes.SkillCooldown;
             else if (own == null && Now < s.SwingLockUntilMs - SwingJitterMs && new SkillConfig(row.Value).IsNormalAttack(_data)) error = ErrorCodes.SkillBusy;
             else if (s.SkillCast is { Cancelled: false } active && InterruptibleAt(active, req.SkillId) is var free && free > Now)
             {
+                // Hero Saga: a press during a skill that cannot be cut yet is held until it can (QueueCast), up to MaxCacheSkillTime.
                 if (free - Now <= MaxQueuedCastMs) { QueueCast(s, request, free - Now); return; }
                 error = ErrorCodes.SkillBusy;
             }
             else if (s.SkillCast is { Cancelled: false } activeSwing && Now < activeSwing.StartMs + activeSwing.ChantMs + activeSwing.ActionMs
-                && !CastYields(activeSwing, row.Value, req, arrivedMs)) error = ErrorCodes.SkillBusy;
+                && !CastYields(activeSwing, row.Value, req, arrivedMs) && !counter) error = ErrorCodes.SkillBusy;
             else error = ValidateTarget(s, row.Value, req, origin, owned == null ? WalkSlack(s) : 0,
                 _data.Row("SkillConfig", request.SkillId) is { } askedRow ? Range(askedRow) : 0, turret);
         }
@@ -158,6 +162,8 @@ public sealed partial class SkillCastingService
             if (!lineup) await RefuseCastAsync(s, req, error, errorParam);
             return;
         }
+        // A tapped Shield Block counter ends the block as it starts: no counter of its own when the block runs out.
+        if (counter) await _combat.EndBlockAsync(s);
 
         long id = NextSessionId();
         var lease = s.Attachment;
@@ -294,7 +300,7 @@ public sealed partial class SkillCastingService
         for (; index < step.Members.Count; index++, waited = false)
         {
             if (!ReferenceEquals(s.LineupRun, step.Run) || s.Dead || s.SceneLoading || s.Role == null || s.Progress == null
-                || s.SceneGeneration != step.Generation || s.WorldScene != step.WorldScene)
+                || s.SceneGeneration != step.Generation || s.WorldScene != step.WorldScene || Bots.BotBrain.Sleeps(s))
                 return;
             // Another cast still in its action (the player's own, pressed meanwhile) would refuse the member as busy:
             // the member waits for it once, then is skipped if a cast is still running (inferred).
@@ -308,7 +314,7 @@ public sealed partial class SkillCastingService
             var (group, level) = step.Members[index];
             int learned = _skills.Level(s.Progress, group);
             int id = learned > 0 ? _skills.RealId(group, Math.Min(level, learned)) : 0;
-            if (id <= 0) continue;
+            if (id <= 0 || BuffStillHeld(s, id)) continue;
             await CastAsync(s, new CastSkillReq { SkillId = id, TargetId = s.Role.Id, TargetPos = s.Position.Clone(), Face = s.Face }, lineup: true);
             if (s.SkillCast is not { Cancelled: false } cast || cast.Request.SkillId != id) continue; // skipped
             int next = index + 1;
@@ -319,6 +325,20 @@ public sealed partial class SkillCastingService
             return;
         }
         if (ReferenceEquals(s.LineupRun, step.Run)) s.LineupRun = null;
+    }
+
+    /// <summary>
+    /// A Skill Bar member whose buff everyone it would reach still holds is skipped (#643), as its own auto-battle tree
+    /// (SkillConfig _kAutoAttackAI, e.g. BattleChant: IsHasBuff 11505 UnExist, then CastSkill) casts only when the buff
+    /// of its first _kBuff1 entry is missing on the caster or, for a party buff, a teammate in range. The trees check no
+    /// margin (buffLeftTime 0); the effective row (talent variants) gives the buff. Skipping it on a manual press too is
+    /// inferred.
+    /// </summary>
+    private bool BuffStillHeld(GameSession s, int id)
+    {
+        if (EffectiveSkillRow(s, id) is not { } row || new SkillConfig(row).Buff1 is not [[var first, ..], ..]) return false;
+        long group = BuffConfig.Get(_data, first)?.BuffId ?? 0;
+        return group > 0 && Effects.PartyRecipientsOfSelfCast(s, row).All(p => _buffs.HoldsBuffGroup(p, group));
     }
 
     /// <summary>Cast item cost and frozen intent share one owner receipt; HP/SP/buffs remain runtime resources.
@@ -439,6 +459,38 @@ public sealed partial class SkillCastingService
     /// first. Called before the character lock is taken: a killing hit's reward takes that lock
     /// (RewardService.CommitKillAsync), and the lock is not reentrant, so landing it under the lock stalled the role (#433).
     /// </summary>
+    /// <summary>
+    /// <see cref="LandShownHitAsync"/> before the request takes its role admission, as a runtime operation like the hit's
+    /// own scheduled landing: a killing hit's reward (RewardService.CommitKillAsync) reserves the killer's role together
+    /// with every contributor's, and an admission already holding the killer's role cannot widen to theirs (it dropped the
+    /// killer's connection). Under a wider durable admission the hit lands inside it instead. Landing outside the cast gate,
+    /// it is the session's one pending landing: every next cast or interrupt of the session waits for it first, so none cancels
+    /// the cast while its hit is being settled.
+    /// </summary>
+    private async Task LandShownHitBeforeAdmissionAsync(GameSession s, long nowMs, bool land = true)
+    {
+        // Inside a durable admission (GM !skill under Realm) nothing waits: the pending landing's reward may need that admission.
+        if (s.Owners is null or { Current: { RuntimeOnly: false } }) return;
+        // A finished landing whose own caller has not removed it yet is not waited for: WhenAny on it would not yield.
+        while (_landingShownHit.TryGetValue(s, out var pending) && !pending.IsCompleted)
+            await Task.WhenAny(pending); // its own caller sees a fault
+        if (!land || s.SkillCast is not { } action || !HitShownBeforeYield(action, nowMs)) return;
+        var landing = s.Owners.Current == null
+            ? s.Owners.RunRuntimeAsync("combat/shown hit", () => LandShownHitAsync(s, nowMs))
+            : LandShownHitAsync(s, nowMs);
+        _landingShownHit[s] = landing;
+        // The landing is the previous cast's work: like its scheduled landing, a failure is logged and this request goes on
+        // (its own admission checks the attachment again) instead of failing the request and dropping the connection.
+        try { await landing; }
+        catch (Exception e) { LogShownHitFailed(_log, e, s.Role?.Id ?? 0); }
+        finally { if (_landingShownHit.TryGetValue(s, out var current) && ReferenceEquals(current, landing)) _landingShownHit.Remove(s); }
+    }
+
+    private readonly Dictionary<GameSession, Task> _landingShownHit = [];
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "A shown hit landed before role {Role}'s next cast failed")]
+    private static partial void LogShownHitFailed(ILogger logger, Exception exception, long role);
+
     private async Task LandShownHitAsync(GameSession s, long nowMs)
     {
         if (s.SkillCast is not { } action || !HitShownBeforeYield(action, nowMs)) return;
@@ -460,7 +512,7 @@ public sealed partial class SkillCastingService
         return _skills.Level(s.Progress!, (int)GameData.Int(row, "_iSkillID")) >= GameData.Int(row, "_iLevel");
     }
 
-    internal MonsterUnit? FindMonster(long sceneId, long uid) => _world.Map(sceneId).Units.OfType<MonsterUnit>().FirstOrDefault(m => m.Uid == uid && !m.Dead);
+    internal MonsterUnit? FindMonster(long sceneId, long uid) => _world.Map(sceneId).WithUid(uid).OfType<MonsterUnit>().FirstOrDefault(m => !m.Dead);
     internal GameSession? FindPlayer(GameSession s, long uid, bool dead = false) => _world.PlayersIn(s.WorldScene).FirstOrDefault(p => p.Role?.Id == uid && p.Dead == dead);
     internal static bool Finite(Vec3 p) => float.IsFinite(p.X) && float.IsFinite(p.Y) && float.IsFinite(p.Z);
     internal static float Distance(Vec3 a, Vec3 b) => MonsterService.Distance(a.X, a.Z, b.X, b.Z);
@@ -776,6 +828,8 @@ public sealed partial class SkillCastingService
     {
         if (s.Role == null || s.Progress == null) return;
         using var held = await CharacterService.Lock(s);
+        // The loop ended while this swing waited for the lock (an interrupt, a sleeping bot's map): no swing after it.
+        if (s.Attack == null || Bots.BotBrain.Sleeps(s)) return;
         _character.ReuseStatsInThisWork(s);
         if (target != null && !CanHitMonster(s, target)) return;
         if (EffectiveSkillRow(s, skillId) is not { } row || !Learned(s, row) || !SkillModeAllowed(s, row)
@@ -792,7 +846,9 @@ public sealed partial class SkillCastingService
     internal async Task<bool> AdmitAutomaticCostAsync(GameSession s, JsonElement row, CastSkillReq request, long id)
     {
         var costs = ResolveCosts(s, row);
-        if (costs.Items.Count == 0) return true;
+        // Sacrifice's normal attack rows (modes 1-10 of 10011, 10012, 11400) cost [1, 2000, 0, 30]: "Each Normal Attack
+        // consumes 30 HP" holds for the loop's own swings too, not only for the ones the client sends.
+        if (costs is { Items.Count: 0, Attrs.Count: 0, Buffs.Count: 0, Energy.Count: 0, Invalid: false }) return true;
         if (ValidateCosts(s, costs).Error != 0 || !_buffs.CanSpendEnergy(s, row)) return false;
         var lease = s.Attachment;
         long scene = s.SceneGeneration, worldScene = s.WorldScene;
@@ -868,6 +924,8 @@ public sealed partial class SkillCastingService
             {
                 // A detached moment (a lingering zone's tick) survives the cast's end and the next cast; an interrupt still stops it.
                 if (!Live(s, action) && !(impact is { Detached: true } && !action.Cancelled && CurrentCastMap(s, action))) return;
+                // A shown hit a next press landed early is settled already (LandShownHitAsync), maybe still awaiting its reward.
+                if (impact is not { First: false } && action.Resolved) return;
                 if (impact is not { First: false }) action.Resolved = true;
                 await ResolveCastAsync(s, action, impact);
             });
@@ -1022,6 +1080,22 @@ public sealed partial class SkillCastingService
         && !s.Dead && !s.SceneLoading && s.Role?.Id == action.OwnerId && s.WorldScene == action.WorldScene
         && (action.Operator == null || !action.Operator.Removing && action.Operator.ExpiresMs > s.NowMs);
 
+    /// <summary>
+    /// How long a Lock skill (_bMovement 0, enum_SkillLockMoveType.Lock) holds its caster in place from the cast's start:
+    /// to the show's m_fStartMoveTime, after which LC_State_Unit_Skill lets a held key walk the skill off, or the whole
+    /// cast when the show has none (LC_Skill_RunTimeContext then never hands the caster back to walking; inferred). A
+    /// chant whose _iChantMoveEffect is not Lock may be walked through, so such casts are not held. Normal attacks keep
+    /// their own pacing (SwingLockUntilMs). Null when nothing is held.
+    /// </summary>
+    private int? WalkHoldMs(JsonElement row, ActiveSkillCast action)
+    {
+        var skill = new SkillConfig(row);
+        if (skill.Movement != 0 || skill.IsNormalAttack(_data) || action.ChantMs > 0 && skill.ChantMoveEffect != 0) return null;
+        int hold = SkillShow.StartMoveOffset(_data.SkillTemplate(skill.ScriptShow), action.ChantMs, action.ActionMs)
+            ?? action.ChantMs + action.ActionMs;
+        return hold > 0 ? hold : null;
+    }
+
     internal int SkillMs(GameSession s, JsonElement row)
     {
         double aspd = Math.Clamp(_character.Stats(s)[115] / 100.0, 0.1, 5);
@@ -1034,6 +1108,9 @@ public sealed partial class SkillCastingService
         CastSkillReq? nextCast = null;
         LegacyOwnerScope? admission = null;
         OwnerNotices? notices = null;
+        long arrivedMs = Now; // one instant for the landing before the admission and the one inside it
+        await LandShownHitBeforeAdmissionAsync(s, arrivedMs, land: req?.NxtSkill != null
+            && (req.InterruptSkillId == 0 || req.InterruptSkillId == s.SkillCast?.Request.SkillId));
         if (s.Owners is { } owners && s.Role is { } role)
             admission = await owners.EnterWithGateAsync("combat/interrupt", s.SkillCastGate, [ReservationKey.Role(role.Id)]);
         else await s.SkillCastGate.WaitAsync();
@@ -1082,7 +1159,7 @@ public sealed partial class SkillCastingService
                 {
                     s.Attack = null;
                     EventAttacks.Remove(s);
-                    if (req?.NxtSkill != null) await LandShownHitAsync(s, Now);
+                    if (req?.NxtSkill != null) await LandShownHitAsync(s, arrivedMs);
                     await CancelCastAsync(s, req?.NxtSkill != null ? SkillInterruptedInfo.Types.SkillInterruptType.Skill : SkillInterruptedInfo.Types.SkillInterruptType.Move);
                 }
                 await s.SendGameAsync(SkillInterrupt, new SkillInterruptResp { IsInterruptSucc = interrupted });
@@ -1233,4 +1310,12 @@ public sealed partial class SkillCastingService
         // only once the template's m_fInterruptTime_move has passed (canInterruptedByMove -> SkillInterruptServer),
         // which arrives as 31124 (InterruptAsync). Cancelling on every walk packet dropped skills cast while walking.
     }
+
+    /// <summary>The time after a cast or an attack starts in which a walk is still the arrival at range, not a step away
+    /// (inferred, in-game 11.10: the client stops a few ms after it casts on reaching range).</summary>
+    private const long ArrivalGraceMs = 300;
+
+    /// <summary>A cast pressed in mid-walk whose chant still runs while the walk goes on past the arrival grace.</summary>
+    private bool WalkedOnFromChant(GameSession s, ActiveSkillCast cast) =>
+        cast.ChantMs > 0 && Now < cast.StartMs + cast.ChantMs && s.WorldState.Walking && Now - cast.StartMs > ArrivalGraceMs;
 }

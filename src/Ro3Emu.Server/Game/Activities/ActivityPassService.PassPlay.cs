@@ -108,6 +108,7 @@ public sealed partial class ActivityPassService
         dungeons.Completed.Subscribe((s, _, _) => { PassEvent(s, [(PassGoal.Dungeons, 1)], dungeons: 1); return Task.CompletedTask; });
         mvps.ParticipantSettled.Subscribe(s => PassEvent(s, [(PassGoal.Mvps, 1)], mvps: 1));
         tasks.QuestDelivered.Subscribe((s, task, _) => PassEvent(s, [(PassGoal.Quests, 1)], quest: task));
+        _character.WatchStateEntries(() => [Liveness]);
         _character.StateChanged.Subscribe(s =>
         {
             // Daily activity points are a currency: watch the balance after every award instead of the grants.
@@ -192,7 +193,9 @@ public sealed partial class ActivityPassService
         {
             if (!session.Activities.ActivitiesReady || session.Role == null || session.Activities.NewActivities == null || session.Activities.ActivityRuntime == null) return;
             await PassProgressCoreAsync(session, progress, kills, dungeons, mvps, quest);
-            if (!session.Profile.DeferTaskSync) await _tasks.SyncTasksAsync(session); // the challenges in the season task panel
+            // The challenges in the season task panel: only rows the panel asked for (PassTasks yields none before 77014),
+            // so a kill outside it no longer clones and diffs the whole quest set a second time.
+            if (session.Activities.PassChallengeRows && !session.Profile.DeferTaskSync) await _tasks.SyncTasksAsync(session);
         }
         finally { session.ActivityGate.Release(); scope?.Dispose(); }
     }
@@ -307,8 +310,11 @@ public sealed partial class ActivityPassService
         }
         play.Unsaved = 0;
         play.Sequence++;
+        // The Pass EXP of a kill alone waits with the kill's own held bag sync (KillBagSync, #708).
+        bool killOnly = kills > 0 && challengeExp == 0 && grants.All(g => g.Entry == PassExpCurrency);
         int result = await _activities.CommitAsync(session, session.Activities.NewActivities!.Clone(), extra: grants, runtime: runtime,
-            source: string.Create(CultureInfo.InvariantCulture, $"pass/play/{role}/{play.Day}/{play.Sequence}"));
+            source: string.Create(CultureInfo.InvariantCulture, $"pass/play/{role}/{play.Day}/{play.Sequence}"),
+            holdKillBagSync: killOnly);
         if (result != 0) { _log.LogWarning("Pass progress for role {Role} not saved: {Result}", role, result); return; }
         if (grants.Count > 0) await ReconcilePassAsync(session);
         foreach (var notice in notices) await GmCommands.ReplyAsync(session, notice);

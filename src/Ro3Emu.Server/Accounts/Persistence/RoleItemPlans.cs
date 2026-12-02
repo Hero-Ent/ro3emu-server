@@ -565,6 +565,13 @@ public sealed class RoleItemPlanBuilder
             if (part is RoleBlobWritePlan blob)
                 (latest ??= [])[(blob.RoleId, blob.Column)] = blob.Value;
         if (latest == null) return null;
+        // Another part of the transaction writing the same column (KillTaskProgressPlan's task_followup after a card sight's
+        // blob, issue #676) leaves SQL with a value the blob plan never saw: neither cache it nor remember its hash, or every
+        // later read is served stale bytes and its guard fails, and an equal later save would be skipped as unchanged.
+        foreach (var part in _parts)
+            if (part is not RoleBlobWritePlan)
+                foreach (var write in part.RoleWrites) latest.Remove((write.RoleId, write.Part));
+        if (latest.Count == 0) return null;
         var saves = new List<(long, string, byte[], object)>(latest.Count);
         foreach (var ((role, column), value) in latest)
             saves.Add((role, column, value, accounts.Snapshots.BeginSave(role, column)));
@@ -633,6 +640,7 @@ internal sealed class RoleBlobReadPlan(long role, string column) : DbReadPlan
 {
     internal override int Bytes => 128;
     internal override string Label => "role/read-blob";
+    internal override string WaitLabel => Label + ":" + column;
     internal override object? Execute(SqliteConnection db, SqliteTransaction tx)
     {
         RoleColumns.Validate(column);
@@ -658,6 +666,7 @@ internal sealed class RoleBlobWritePlan : DbPlan
     }
     internal override int Bytes => 128 + _value.Length;
     internal override string Label => "role/write-blob";
+    internal override string WaitLabel => Label + ":" + _column;
     internal override IReadOnlyList<RoleRevisionKey> RoleWrites => [RevisionStore.Role(_role, _column)];
     internal override object Execute(SqliteConnection db, SqliteTransaction tx)
     {

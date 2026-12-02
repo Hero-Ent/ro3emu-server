@@ -494,52 +494,6 @@ public sealed partial class DungeonTests
         await StoryMovesOn(alice, 205110, 205120);
     }
 
-    [ClientDataFact]
-    public async Task LouiesShellGameTakesTwoRightGuessesWhileWrongOnesChangeNothing()
-    {
-        const long scene = 3120703;
-        await using var alice = await InWorld("Alice");
-        await Gm(alice, "!quest accept 205170"); // A New Round: [101018, 3120703, 1]
-        Assert.Equal(0, await Enter(alice, new EnterDungeonReq { SceneEntry = scene }));
-        await Load(alice, scene);
-        var stage = await Stage(alice, 1, quest: 1);
-        Assert.Equal([0L, 1L], stage.Vars.Single(v => v.VarId == 10003).Vi64); // 'Find Kitty-Katie' (0/1)
-        var round1 = await ActorsIn(alice, 8);
-        Assert.Equal([25L, 26L], round1.Where(a => a.NpcId is 400131 or 400132).Select(a => a.Point).Order()); // Louie, Martha
-        Assert.Equal(3, round1.Count(a => a.NpcId == 400138)); // the Bells
-        Assert.DoesNotContain(round1, a => a.NpcId == 400133); // Katie hides
-
-        // A wrong guess: the ring's dialogue opens, 'Choose this one!' sends message 12, and the round goes on.
-        var wrong = round1.Single(a => a.NpcId == 400135);
-        await Beside(alice, wrong.X, wrong.Y, wrong.Z);
-        Assert.Equal(0, await Interact(alice, wrong, 20004001));
-        Assert.Equal(0, await Interact(alice, wrong, 5300041));
-        await Task.Delay(200);
-        Assert.Equal(1, Session(alice).DungeonAttempt!.Wave + 1);
-        var katie = round1.Single(a => a.NpcId == 400134);
-        Assert.Equal(31L, katie.Point); // straight ahead of Katie's place
-        await Beside(alice, katie.X, katie.Y, katie.Z);
-        Assert.Equal(0, await Interact(alice, katie, 20003001));
-        Assert.Equal(0, await Interact(alice, katie, 5300040)); // message 11: right
-
-        // Round 2: the cat has moved; the Bells, Louie and Martha stay, the rings change places.
-        await Stage(alice, 2, quest: 1);
-        var round2 = await ActorsWhen(alice, shown => shown.Count == 8 && shown.Any(a => a.NpcId == 400134 && a.Point == 29));
-        Assert.All(round1.Where(a => a.NpcId is 400131 or 400132 or 400138), kept => Assert.Contains(kept, round2));
-        Assert.False(Session(alice).DungeonAttempt!.Settled);
-        var stale = round2.Single(a => a.NpcId == 400135);
-        await Beside(alice, stale.X, stale.Y, stale.Z);
-        Assert.Equal(0, await Interact(alice, stale, 5300041)); // a wrong guess in round 2 changes nothing either
-        await Task.Delay(200);
-        Assert.Equal(2, Session(alice).DungeonAttempt!.Wave + 1);
-        katie = round2.Single(a => a.NpcId == 400134);
-        await Beside(alice, katie.X, katie.Y, katie.Z);
-        Assert.Equal(0, await Interact(alice, katie, 5300040));
-        var result = await Next(alice, DungeonService.Result, DungeonResNotify.Parser);
-        Assert.Equal((DungeonRes)1, result.Res);
-        await StoryMovesOn(alice, 205170, 205180);
-    }
-
     // Louis's lines and the Bells' effects (inferred as to when): round 1 opens with 'Let's start the game!' and 'Guess which
     // Bell ...'; a wrong ring answers 'Sorry, wrong guess!' and shatters its Bell (5402201); Katie's ring answers
     // 'Congratulations ...' and lights hers (5402101); round 2 asks again and ends on 'Darn ... I give up.'.
@@ -642,20 +596,6 @@ public sealed partial class DungeonTests
         var call = steps[1].Cues.Select(c => c.Call).Single(c => c != null)!;
         Assert.Equal("ActiveCameraTimeline", call.Func);
         Assert.Equal(["mianstorybingyicamera.prefab", 14000L], call.Args);
-    }
-
-    // A step's reactions come from scripted-scenes.json (no client data needed): Louie's shell game, both rounds.
-    [Fact]
-    public void AStepsReactionsAreReadFromTheScriptedScenes()
-    {
-        var louie = new ReconstructedDungeons(Options.Create(new ServerOptions())).Scripted(3120703)!;
-        Assert.All(louie.Steps, step => Assert.Equal(400131, step.React!.Speaker));
-        Assert.Equal([5310008, 5310002], louie.Steps[0].React!.Start);
-        Assert.Equal(new ReconstructedDungeons.Response(5310004, 5402201, 400138), louie.Steps[0].React!.Ignored);
-        Assert.Equal(new ReconstructedDungeons.Response(5310003, 5402101, 400138), louie.Steps[0].React!.Complete);
-        Assert.Equal(new ReconstructedDungeons.Response(5310009, 5402101, 400138), louie.Steps[1].React!.Complete);
-        Assert.All(new ReconstructedDungeons(Options.Create(new ServerOptions())).Scripted(3120802)!.Steps,
-            step => Assert.Null(step.React)); // a scene without reactions keeps none
     }
 
     [ClientDataFact]

@@ -1,3 +1,4 @@
+using Romsg;
 using Ro3Emu.Server.Game;
 
 namespace Ro3Emu.Server.Maps;
@@ -6,7 +7,10 @@ public sealed partial class World
 {
     /// <summary>Directed gameplay visibility, in addition to distance/cap. A null policy preserves ordinary AOI.</summary>
     internal Func<GameSession, GameSession, bool>? CanObserve { get; set; }
-    private bool Observable(GameSession viewer, GameSession subject) => CanObserve?.Invoke(viewer, subject) != false;
+    /// <summary>A session with no client (GameSession.ReceivesMessages false) is seen by players but never sees them: it
+    /// would only hold AOI edges and swaps that nobody renders.</summary>
+    private bool Observable(GameSession viewer, GameSession subject) =>
+        viewer.ReceivesMessages && CanObserve?.Invoke(viewer, subject) != false;
 
     internal async Task RefreshVisibilityAsync(GameSession changed)
     {
@@ -51,6 +55,46 @@ public sealed partial class World
                 await LeavePlayerAsync(viewer, subject);
                 await EnterPlayerAsync(viewer, subject);
             }
+        }
+        finally { hold.Release(); }
+    }
+}
+
+/// <summary>One session's new place on its map, and the walk it is in the middle of (null: standing).</summary>
+public readonly record struct Restage(GameSession Session, MapPoint At, float? WalkDir);
+
+public sealed partial class World
+{
+    /// <summary>
+    /// Puts sessions that nobody sees in new places on their map (the solo world's bots, as a map wakes before a player
+    /// arrives): their positions and walking state change and the AOI grid follows. Nothing is sent and nothing is written.
+    /// A session somebody can see, or a map with a player on it, is left as it is. Returns the sessions placed.
+    /// </summary>
+    public async Task<HashSet<GameSession>> RestageUnobservedAsync(long worldScene, IReadOnlyList<Restage> moves)
+    {
+        var placed = new HashSet<GameSession>();
+        if (moves.Count == 0) return placed;
+        var hold = await HoldSceneAsync(worldScene);
+        try
+        {
+            lock (_sync)
+            {
+                if (_scenes.TryGetValue(worldScene, out var members) && members.Exists(member => member.ReceivesMessages)) return placed;
+                foreach (var (session, at, dir) in moves)
+                {
+                    if (session.WorldScene != worldScene || session.Observers.Count != 0 || !_cells.ContainsKey(session)) continue;
+                    session.Position = new Vec3 { X = at.X, Y = at.Y, Z = at.Z };
+                    session.Face = at.Face;
+                    var state = session.WorldState;
+                    state.PreviousPosition = session.Position.Clone(); // the next walk starts here, not from a jump
+                    state.Walking = dir != null;
+                    state.LastWalkUtc = session.UtcNow; // as SceneService.TeleportInMapAsync does
+                    if (dir is { } heading) state.WalkDir = heading;
+                    Index(session);
+                    placed.Add(session);
+                }
+            }
+            return placed;
         }
         finally { hold.Release(); }
     }

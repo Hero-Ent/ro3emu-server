@@ -10,6 +10,11 @@ public sealed partial class CombatEffectsService
 {
     /// <summary>Rows whose text names the caster as well as the ally they lock: Heal "for you and the designated ST ally", Highness Heal
     /// "to You and one designated ally", Kyrie Eleison "yourself and a designated ST ally". The data has no flag.</summary>
+    /// <summary>King's Grace (_iRelease 2, the allies around): its _kBuff1 orbit and shield and its cleanse are the caster's
+    /// ("removing all Control effects from you", "redirecting ... to you", "grants you a Shield"); the allies get their share from
+    /// the orbit's aura (CombatService.KingsGrace).</summary>
+    private static bool BuffsTheCasterOnly(string script) => script == "KingsGrace";
+
     private static bool ReachesCasterToo(string script) => script is "Heal" or "HighHeal" or "S1_Poem" or "Kyrie_Eleison" or "Aspersio";
 
     /// <summary>"you and up to ${2} allies within a ${1}m radius", on a row whose TargetMax 10 and radius say so while its selector [2,2,-1] says self only.
@@ -19,9 +24,10 @@ public sealed partial class CombatEffectsService
     /// <summary>"You and Party Members within ...": Hymn of the Lamb, Sacred Lily, Prayer of the Holy Spirit, Hymn of Devotion.</summary>
     private static bool PartyOnly(string script) => script is "Praefatio" or "Cantocandidus" or "Epiclesis" or "Offertorium";
 
-    /// <summary>Radiant Holy Light: "up to ${2} allies ... prioritizing Party Members".</summary>
+    /// <summary>Radiant Holy Light: "up to ${2} allies ... prioritizing Party Members", in its Chorus form too ("with priority
+    /// given to each party Member").</summary>
     private bool OutsideThePartyAsLast(GameSession s, GameSession p, string script) =>
-        script == "ColuseoHeal" && p != s && !IsSameParty(s, p);
+        script is "ColuseoHeal" or "Choral" && p != s && !IsSameParty(s, p);
 
     /// <summary>Harmony Heal [3000,6000]: "restores Life equal to Magic ATK*30%. If the unit is a party Member, ... 60%".</summary>
     private double HealRatio(GameSession healer, GameSession recipient, JsonElement row, string script)

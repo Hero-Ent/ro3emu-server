@@ -9,7 +9,7 @@ using JourneyVictory = Ro3Emu.Server.Game.DungeonService.JourneyVictory;
 
 namespace Ro3Emu.Server.Game;
 
-public sealed partial class RaidTrialsService
+public sealed partial class DungeonStatisticsService
 {
     public const uint Statistics = 30110, StatisticsHistory = 30114, StatisticsModule = 30116,
         StatisticsCurrent = 30117, PlayerStatistics = 30123, TaskScore = 30126, QueryResult = 30128, ResultNotify = 30132;
@@ -51,12 +51,17 @@ public sealed partial class RaidTrialsService
         return map;
     }
 
+    /// <summary>
+    /// 30110 keyed by the dungeon entry: the end-of-run Best of the Best panel (UI_Sys_Dungeon_MvpPanelModel._updateTopThreeRole)
+    /// reads LC_DunGeon_PVE_10P's MultiDungeonBattleInfo[CurScene:GetDungeonId()], and LC_DunGeon_Base.GetDungeonId is
+    /// m_kCurDungeonData.dungeonEntry (DungeonBaseInfoNotify); a room id key left its three pedestals empty (issue #729).
+    /// </summary>
     public Task StatisticsAsync(GameSession s)
     {
         var stored = s.DungeonAttempt == null ? NewestStored(s) : null;
         var response = new DungeonStatisticsRes { Result = s.DungeonAttempt == null && stored == null ? ErrorCodes.SceneMissing : 0 };
-        if (s.DungeonAttempt is { } a) response.DungeonRolesInfo[a.Room.Id] = MapOf(StatisticsOf(a));
-        else if (stored != null) response.DungeonRolesInfo[stored.StatisticsId] = MapOf(stored);
+        if (s.DungeonAttempt is { } a) response.DungeonRolesInfo[a.Plan.SceneEntry] = MapOf(StatisticsOf(a));
+        else if (stored != null) response.DungeonRolesInfo[stored.DungeonId] = MapOf(stored);
         return s.SendGameAsync(Statistics, response);
     }
 

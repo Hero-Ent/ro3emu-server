@@ -13,7 +13,8 @@ namespace Ro3Emu.Server.Game;
 /// Field Bonus Time: 5035 and the OnHook panel's 434xx requests (LC_DAL_OnHook).
 /// PublicParamConfig supplies the daily 60 minutes, 180 minute cap, 05:00 reset and ten-second kill monitor;
 /// Localization_en 10960000077 proves suspension, dungeon exclusion and MVP aggro exclusion.
-/// (inferred) AutoBattle is the activity switch; only ordinary field kills with granted drops renew the monitor.
+/// Bonus Time follows field kills, not the client's auto battle switch (10960000077: "After Enable Bonus Time, Killing Monsters in the Field");
+/// only ordinary field kills with granted drops renew the monitor.
 /// NPCConfig._iDrop uses environment 0 for reduced rewards and 1 for qualified Bonus Time (inferred);
 /// _iNormalDrop remains additive under its own configured conditions.
 /// No offline reward formula is present in the current schema; 43405 refuses without granting phantom loot.
@@ -53,6 +54,10 @@ public sealed partial class WildAfkService : IGameTicker
         [JsonIgnore] public byte[]? Persisted { get; set; }
         /// <summary>The bytes last handed to the lazy save (WildAfkPersistence), not necessarily on disk yet.</summary>
         [JsonIgnore] public byte[]? LazyMarked { get; set; }
+        /// <summary>Field kill records staged into parent rewards that have neither committed nor been reset, and when the
+        /// last one was staged (loop ms). Lazy clock writes wait for them (WildAfkPersistence).</summary>
+        [JsonIgnore] public int KillsStaged { get; set; }
+        [JsonIgnore] public long KillStagedAtMs { get; set; }
         /// <summary>The 5035 body this session last synced; an identical one is not diffed again.</summary>
         [JsonIgnore] public byte[]? SyncedInfo { get; set; }
         [JsonIgnore] public SemaphoreSlim Gate { get; } = new(1, 1);
@@ -77,7 +82,9 @@ public sealed partial class WildAfkService : IGameTicker
         rewards.QualifiesForBonus = BeforeKillAsync;
         rewards.IsFieldAutoBattle = IsFieldAutoBattle;
         rewards.StageAfkKill = StageAfkKill;
+        rewards.BeforeAfkKill = SettleLazyClockAsync;
         rewards.KillDropsGranted.Subscribe(DropsGrantedAsync);
+        rewards.PartyShareGranted.Subscribe(PartyShareGrantedAsync);
         daily.BeforeReset = BeforeDailyResetAsync;
         daily.PlanAfkRollover = PlanDailyRollover;
     }
@@ -125,10 +132,28 @@ public sealed partial class WildAfkService : IGameTicker
 
     private bool Ordinary(MonsterUnit monster) => _data.Row("NPCConfig", monster.Template.NpcId) is { } npc
         && GameData.Int(npc, "_iWildMonsters") == 1 && GameData.Int(npc, "_iNPCSubType") is 1 or 2;
-    // Only the player's own map: this runs every second per auto-battling player.
-    private bool MvpAggro(GameSession s) => _world.UnitsIn(s.WorldScene).OfType<MonsterUnit>().Any(m => !m.Dead && !m.Returning
-        && m.WorldScene == s.WorldScene && m.Target == s && _data.Row("NPCConfig", m.Template.NpcId) is { } npc
-        && GameData.Int(npc, "_iNPCSubType") is 3 or 4);
+    // Only the player's own map: this runs every second per auto-battling player and several times per kill, and each call
+    // walked every unit of the map (about a quarter of the loop's working time at 200 players). The players an MVP or boss targets are
+    // collected once per map per tick instead: a target taken within the same 50 ms tick counts from the next one.
+    internal bool MvpAggro(GameSession s) => MvpTargets(s.WorldScene).Contains(s);
+
+    // Cleared when the tick moves on, so a set never keeps a session (or a map nobody visits) past its tick.
+    private readonly Dictionary<long, HashSet<GameSession>> _mvpTargets = [];
+    private readonly HashSet<GameSession> _noMvpTargets = [];
+    private long _mvpTargetsTick = -1;
+
+    private HashSet<GameSession> MvpTargets(long scene)
+    {
+        long tick = _loop.TickSerial;
+        if (tick != _mvpTargetsTick) { _mvpTargets.Clear(); _mvpTargetsTick = tick; }
+        if (_mvpTargets.TryGetValue(scene, out var known)) return known;
+        HashSet<GameSession>? targets = null;
+        foreach (var unit in _world.UnitsIn(scene))
+            if (unit is MonsterUnit { Dead: false, Returning: false, Target: GameSession target } m && m.WorldScene == scene
+                && Data.Config.NPCConfig.Get(_data, m.Template.NpcId) is { NPCSubType: 3 or 4 })
+                (targets ??= []).Add(target);
+        return _mvpTargets[scene] = targets ?? _noMvpTargets;
+    }
 
     private long Epoch(long nowMs)
     {
@@ -222,7 +247,7 @@ public sealed partial class WildAfkService : IGameTicker
 
     private string InactiveReason(GameSession s, long now)
     {
-        if (!Unlocked(s) || !Field(s) || s.SceneLoading || s.Dead || !s.Combat.AutoBattle) return "";
+        if (!Unlocked(s) || !Field(s) || s.SceneLoading || s.Dead) return "";
         if (MvpAggro(s)) return "MvpHate"; // enum_OnHookSuspendReason, localized by LC_DAL_OnHook.
         if (s.Activities.WildAfk!.LastKillAtMs == 0 || now >= s.Activities.WildAfk.LastKillAtMs + MonitorMs) return "NoKillTimeout";
         return "active";
@@ -233,7 +258,7 @@ public sealed partial class WildAfkService : IGameTicker
     /// pause/relogin; requests cannot create free time by toggling. A backwards wall-clock correction costs zero.
     /// (inferred) sumHighMultiplierTime is lifetime consumed seconds; daily tracking uses its own reset counter.
     /// </summary>
-    private async Task ReconcileCoreAsync(GameSession s, long now, bool forceSuspended = false, bool publish = true, bool tick = false)
+    private async Task ReconcileCoreAsync(GameSession s, long now, bool forceSuspended = false, bool publish = true)
     {
         var state = s.Activities.WildAfk!;
         var info = state.Info;
@@ -267,8 +292,13 @@ public sealed partial class WildAfkService : IGameTicker
         bool wasSuspended = info.IsSuspended;
         info.IsSuspended = info.IsHighMagnification && reason != "active";
         if (info.IsSuspended && !wasSuspended) info.HighMultiplierPausedAt = now / 1000;
-        // The tick's reconcile of a clock that keeps running is lazy; a reset, a pause or the end of Bonus Time is durable.
-        Save(s, lazy: tick && publish && !reset && running && info.IsHighMagnification && !info.IsSuspended);
+        // A reconcile is lazy, whoever asks for it (the tick, a kill, a query), also when it pauses or resumes the clock
+        // (no kill for 10 s, auto battle off, death, leaving the map): durable writes there made field kills and each farming
+        // player's pauses wait on SQLite on the loop (#484). A crash loses at most the part's interval, as for the running
+        // clock. Durable: the daily reset, the end of Bonus Time, and leaving the world (publish false); toggles and snapshots
+        // save on their own.
+        bool exhausted = running && !info.IsHighMagnification;
+        Save(s, lazy: publish && !reset && !exhausted);
         if (!publish) return; // Disconnected sockets must not interrupt durable accounting or world cleanup.
         if (consumed > 0) await _tasks.OnBonusTimeConsumedAsync(s, consumed); // Connect target 106014
         // (inferred) The [106901] quests (500130 [106901,3600], 386060 [106901,300]) need and show whole minutes. Settling
@@ -364,7 +394,7 @@ public sealed partial class WildAfkService : IGameTicker
             if (Owns(s, state) && ReferenceEquals(s.Role, role) && (currentTick == null || currentTick()))
             {
                 if (s.Owner is { } owner) scope?.Context.Pin(owner);
-                await ReconcileCoreAsync(s, Now, tick: currentTick != null);
+                await ReconcileCoreAsync(s, Now);
             }
         }
         finally { state.Gate.Release(); }
@@ -414,6 +444,9 @@ public sealed partial class WildAfkService : IGameTicker
             state.Gate.Release();
         }
     }
+
+    /// <summary>31054 SetAutoBattleReq: the client's auto battle switched on or off (ActivitiesMessages, the solo world's bots).</summary>
+    public const uint SetAutoBattle = 31054;
 
     /// <summary>31054 is client AI, no reply. Starting it alone does not manufacture kills or extend the monitor.</summary>
     public async Task SetAutoBattleAsync(GameSession s, bool enabled)
@@ -586,7 +619,7 @@ public sealed partial class WildAfkService : IGameTicker
         if (!Owns(s, state)) return false;
         await ReconcileAsync(s);
         if (!Owns(s, state)) return false; // The old role's kill is obsolete; RewardService also aborts its grant.
-        return s.Combat.AutoBattle && !s.Dead && !s.SceneLoading && !MvpAggro(s)
+        return !s.Dead && !s.SceneLoading && !MvpAggro(s)
             && state.Info.IsHighMagnification && state.Info.HighMultiplierTimeSeconds > 0;
     }
 
@@ -595,6 +628,21 @@ public sealed partial class WildAfkService : IGameTicker
 
     /// <summary>Freeze the granted field-kill record under the killer's role reservation and write it
     /// with the parent reward settlement. The already reconciled clock state stays intact, including fractions.</summary>
+    /// <summary>Before a kill is staged: let a lazy clock write already submitted finish, on the loop, so the kill does not
+    /// have to overtake it with a synchronous durable write (a loop wait on the writer). Once a kill is staged no new lazy
+    /// write starts (<see cref="Persistence.WildAfkPersistence"/> holds the part), and staging follows this in the same
+    /// continuation, so no tick submits another in between.</summary>
+    private static readonly TimeSpan SettleLimit = TimeSpan.FromSeconds(5); // (inferred; server tuning)
+
+    private async Task SettleLazyClockAsync(GameSession s, MonsterUnit monster)
+    {
+        if (s.Activities.WildAfk == null || !Unlocked(s) || !Field(s) || !Ordinary(monster)) return; // StageAfkKill stages nothing
+        // Bounded: a write that never settles (a stopping loop) leaves the synchronous overtake in StageAfkKill.
+        for (int round = 0; round < 3 && _lazySave.InFlight(s); round++)
+            try { await _lazySave.WhenSettled(s).WaitAsync(SettleLimit); }
+            catch (TimeoutException) { return; }
+    }
+
     private void StageAfkKill(GameSession s, MonsterUnit monster, RewardSettlement settlement,
         IReadOnlyList<(int Entry, int Count)> items, long baseExp, long jobExp)
     {
@@ -603,7 +651,12 @@ public sealed partial class WildAfkService : IGameTicker
         var context = s.Owners?.Current ?? throw new InvalidOperationException("AFK kill record requires its role owner.");
         context.AssertRole(s.Role!.Id);
         context.Pin(s.Owner!);
-        if (_lazySave.IsDirty(s)) Save(s); // the parent reward compares the stored state with this one
+        // The parent reward guards the stored bytes it reads below. Only a lazy clock write already submitted could change
+        // them before the reward commits; that one is overtaken by a durable write now. An unsaved clock that is merely
+        // dirty needs no write of its own: it is part of the record written with the reward. (A durable write here on
+        // every field kill while Bonus Time runs made each kill wait on SQLite, #484.) The reward awaits an in-flight write
+        // first (SettleLazyClockAsync), so this only remains for a write that started meanwhile.
+        if (_lazySave.InFlight(s)) Save(s);
         long at = Now;
         var next = JsonSerializer.Deserialize<State>(JsonSerializer.SerializeToUtf8Bytes(state))!;
         long day = Math.Min(state.DailyEpoch, Epoch(at));
@@ -625,22 +678,23 @@ public sealed partial class WildAfkService : IGameTicker
             record.ItemDropCount[entry] = checked(record.ItemDropCount.GetValueOrDefault(entry) + count);
             next.TotalDrops[entry] = checked(next.TotalDrops.GetValueOrDefault(entry) + count);
         }
-        bool renewMonitor = drops.Length > 0 && s.Combat.AutoBattle && !MvpAggro(s);
-        byte[] before = JsonSerializer.SerializeToUtf8Bytes(state);
+        bool renewMonitor = drops.Length > 0 && !MvpAggro(s);
         byte[] after = JsonSerializer.SerializeToUtf8Bytes(next);
         var priorEnlist = settlement.Enlist;
         var priorApplied = settlement.Applied;
         settlement.Enlist = builder =>
         {
             priorEnlist?.Invoke(builder);
-            byte[]? stored = _roles.ReadWildAfk(builder, s.Role.Id);
-            if (stored == null || !stored.AsSpan().SequenceEqual(before))
-                throw new InvalidOperationException("AFK kill source changed before parent admission.");
+            // The read guards the stored bytes until the commit. They may be older than the session's state (an unsaved
+            // clock): every write of the part comes from that state, so `after` contains whatever is stored.
+            if (_roles.ReadWildAfk(builder, s.Role.Id) == null)
+                throw new InvalidOperationException("AFK kill record has no stored state.");
             builder.RoleBlob(s.Role.Id, "wild_afk", after);
         };
         settlement.Applied = () =>
         {
             priorApplied?.Invoke();
+            state.KillsStaged = Math.Max(0, state.KillsStaged - 1);
             if (!Owns(s, state)) return;
             state.Info = next.Info;
             state.TotalDrops = next.TotalDrops;
@@ -649,13 +703,39 @@ public sealed partial class WildAfkService : IGameTicker
             if (renewMonitor) state.LastKillAtMs = at;
         };
         settlement.AfkRecordStaged = true;
+        state.KillsStaged++;
+        state.KillStagedAtMs = at;
         settlement.ResetAfkStage = () =>
         {
+            state.KillsStaged = Math.Max(0, state.KillsStaged - 1);
             settlement.Enlist = priorEnlist;
             settlement.Applied = priorApplied;
             settlement.AfkRecordStaged = false;
             settlement.ResetAfkStage = null;
         };
+    }
+
+    /// <summary>
+    /// A party member's share of a kill (RewardService PartyExpShare) keeps its Bonus Time running like its own kill would: a
+    /// healer fighting beside the killer is not idle (NoKillTimeout), as long as it is alive on the map and the kill would
+    /// count as its own. Its AFK records still count only its own kills. (inferred)
+    /// </summary>
+    private async Task PartyShareGrantedAsync(GameSession s, MonsterUnit monster)
+    {
+        if (s.Activities.WildAfk is not { } state || !Unlocked(s) || !Field(s) || !Ordinary(monster)) return;
+        if (!Owns(s, state)) return;
+        using var scope = await EnterStateScopeAsync(s, state, "party-share");
+        if (_loop.Owners != null && scope == null) return;
+        await state.Gate.WaitAsync();
+        try
+        {
+            if (!Owns(s, state) || s.Dead || s.SceneLoading || MvpAggro(s)) return;
+            long now = Now;
+            await ReconcileCoreAsync(s, now); // the time before counts as it was (a lapsed monitor stays lapsed)
+            state.LastKillAtMs = now;
+            await ReconcileCoreAsync(s, now);
+        }
+        finally { state.Gate.Release(); }
     }
 
     /// <summary>Record only RewardService's actual granted self drops (including corrected EXP), never inventory grants/quest awards.</summary>
@@ -693,7 +773,7 @@ public sealed partial class WildAfkService : IGameTicker
                 record.ItemDropCount[entry] = record.ItemDropCount.GetValueOrDefault(entry) + count;
                 state.TotalDrops[entry] = state.TotalDrops.GetValueOrDefault(entry) + count;
             }
-            if (drops.Any(d => d.Count > 0) && s.Combat.AutoBattle && !MvpAggro(s)) state.LastKillAtMs = now;
+            if (drops.Any(d => d.Count > 0) && !MvpAggro(s)) state.LastKillAtMs = now;
             await ReconcileCoreAsync(s, now);
         }
         finally { state.Gate.Release(); }
@@ -705,7 +785,7 @@ public sealed partial class WildAfkService : IGameTicker
     {
         // Still every session once a second (accrual and suspension follow the clock), each in its own tick.
         if (_phases.Due(time.Now) is not { } due) return;
-        foreach (var s in _sessions.All().Where(s => s.Role != null && s.Activities.WildAfk != null && due[SecondPhases.PhaseOf(s)]).ToArray())
+        foreach (var s in _sessions.Players().Where(s => s.Role != null && s.Activities.WildAfk != null && due[SecondPhases.PhaseOf(s)]).ToArray())
         {
             var state = s.Activities.WildAfk!;
             if (!_pendingReconciles.Add(state)) continue;

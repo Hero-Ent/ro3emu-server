@@ -3,5 +3,6 @@
   "VitalityInitCount": 300,
   "VitalityExtraLimit": 800,
   "BaseToJobConversionPercent": 2500,
+  "CampfireBubbleRewardLimit": 2,
   "TeamDropBuffWeights": 2000
 }

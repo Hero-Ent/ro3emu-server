@@ -62,7 +62,17 @@ public sealed class BossSkill
     public int WarningMs { get; init; }
     /// <summary>An opening Once rectangle dash (the airship boarders' 5350301-5350601): keeps the unit's spawn facing.</summary>
     public bool SpawnFacing { get; init; }
+    /// <summary>The ground warnings only the server starts (BossSkillSets.Warnings): effect, when it starts on the cast
+    /// timeline, and the yaw it is turned by from the boss's facing.</summary>
+    public (int Effect, int StartMs, float YawDeg)[] GroundWarnings { get; init; } = [];
+    /// <summary>The ring each hit takes, one per <see cref="HitMs"/>, for an area around the boss whose show warns each wave
+    /// on its own ring (Ring of Light 52001: 0-8, 8-16, 16-24 m); null for one area every hit.</summary>
+    public (float Inner, float Outer)[]? HitRings { get; init; }
     public int BusyMs => ChantMs + ActionMs;
+
+    /// <summary>How far from the area's centre hit <paramref name="hit"/> can reach.</summary>
+    public float HitReach(int hit) => Area == BossSkillArea.Rect ? MathF.Sqrt(Radius * Radius + Width * Width)
+        : HitRings is { } rings && hit >= 0 && hit < rings.Length ? Math.Max(Radius, rings[hit].Outer) : Radius;
 }
 
 /// <summary>A boss's resolved special skills and phases. Immutable, shared by every unit of the NPC id.</summary>
@@ -130,7 +140,7 @@ public sealed class BossSkillRuntime(BossSkillBook book)
 /// successive phases, and a 9999999 ms cooldown row is cast once when the second phase begins; the HP thresholds are
 /// BossSkillOptions.PhaseHpPercents.
 /// </summary>
-public sealed class BossSkillSets(GameData data, BossSkillOptions options)
+public sealed partial class BossSkillSets(GameData data, BossSkillOptions options, ReconstructedDungeons? reconstructed = null)
 {
     /// <summary>Field-MVP AI script → its special rows (by skill name; inferred).
     /// Sub-steps (selectors, damage parts, placeholders) are listed where the atlas lists them and drop out in the filter.</summary>
@@ -188,6 +198,9 @@ public sealed class BossSkillSets(GameData data, BossSkillOptions options)
 
     private const int RealCooldownMs = 3000;   // a shorter one is a sub-step or a swing variant (inferred)
     private const int OnceCooldownMs = 1_000_000;
+    /// <summary>A hit this large kills anyone: the wipe a boss casts when the party fails a mechanic (Mirko's 14782101,
+    /// 14783601 and Final Movement 14784001), never part of its rotation (inferred).</summary>
+    private const long WipeDamage = 9_999_999;
     private const int SelfDestructBuff = 5002801; // BuffConfig "Summoned Unit Self-Destruct": its time is the life
 
     private readonly Dictionary<int, BossSkillBook?> _books = [];
@@ -279,19 +292,26 @@ public sealed class BossSkillSets(GameData data, BossSkillOptions options)
         if (rows.Count == 0) return null;
 
         // Phase variants: 2-4 rows named base + one digit (the bare base counts as tier 0).
-        var tiers = new Dictionary<long, (int Tier, int Count)>();
+        // Grouped before dropping trial-owned and wipe rows so an excluded difficulty variant still suppresses its
+        // untagged counterpart, placeholder-cooldown detection is unaffected, and a later-phase variant stays in its phase.
+        var scripted = reconstructed?.TrialSkills(npcId);
+        var tiers = new Dictionary<long, (int Tier, bool Last)>();
         foreach (var group in rows.GroupBy(r => BaseName(Untag(r.Logic)), StringComparer.OrdinalIgnoreCase))
         {
             // "Skill1".."Skill5" number different skills, not versions of one (MainStory_EvilBossSkill1-4).
             if (group.Key.Length == 0 || group.Key.EndsWith("skill", StringComparison.OrdinalIgnoreCase)) continue;
-            var members = group.Select(r => (r.Id, N: Numbered.Match(Untag(r.Logic)) is { Success: true } m ? int.Parse(m.Groups["n"].Value) : 0))
+            var members = group.Select(r => (r.Id, r.Skill, N: Numbered.Match(Untag(r.Logic)) is { Success: true } m ? int.Parse(m.Groups["n"].Value) : 0))
                 .GroupBy(m => m.N).Select(g => g.First()).OrderBy(m => m.N).ToArray();
             if (members.Length is < 2 or > 4) continue;
-            for (int i = 0; i < members.Length; i++) tiers[members[i].Id] = (i, members.Length);
+            int lastKept = Array.FindLastIndex(members, m => scripted?.Contains(m.Id) != true && !IsWipe(m.Skill));
+            for (int i = 0; i <= lastKept; i++) tiers[members[i].Id] = (i, i == lastKept);
         }
+        rows.RemoveAll(r => scripted?.Contains(r.Id) == true || IsWipe(r.Skill));
+        if (rows.Count == 0) return null;
         int maxPhases = options.PhaseHpPercents.Length + 1;
         bool once = rows.Any(r => r.Skill.Cd >= OnceCooldownMs);
-        int phases = Math.Min(maxPhases, Math.Max(once ? 2 : 1, tiers.Count == 0 ? 1 : tiers.Values.Max(t => t.Count)));
+        int maxTier = rows.Select(r => tiers.TryGetValue(r.Id, out var t) ? t.Tier + 1 : 1).Max();
+        int phases = Math.Min(maxPhases, Math.Max(once ? 2 : 1, maxTier));
         var skills = new List<BossSkill>();
         foreach (var (id, skill, logic, _) in rows.OrderBy(r => r.Id))
         {
@@ -299,7 +319,7 @@ public sealed class BossSkillSets(GameData data, BossSkillOptions options)
             if (tiers.TryGetValue(id, out var tier) && phases > 1)
             {
                 from = Math.Min(tier.Tier, phases - 1);
-                to = tier.Tier == tier.Count - 1 || tier.Tier >= phases - 1 ? int.MaxValue : tier.Tier;
+                to = tier.Last || tier.Tier >= phases - 1 ? int.MaxValue : tier.Tier;
             }
             bool isOnce = skill.Cd >= OnceCooldownMs;
             if (isOnce) from = Math.Min(1, phases - 1);
@@ -308,6 +328,9 @@ public sealed class BossSkillSets(GameData data, BossSkillOptions options)
         var thresholds = options.PhaseHpPercents.Select(p => Math.Clamp(p, 1, 99) * 100).OrderDescending().Take(phases - 1).ToArray();
         return new BossSkillBook { Family = family, Skills = [.. skills], Phases = phases, PhaseHpBp = thresholds };
     }
+
+    private static bool IsWipe(SkillConfig skill) =>
+        skill.DamageParam1.Any(v => v >= WipeDamage) || skill.DamageParam2.Any(v => v >= WipeDamage);
 
     /// <summary>A row the client can play and the generic resolution can carry out.</summary>
     private bool Castable(SkillConfig skill)
@@ -365,7 +388,11 @@ public sealed class BossSkillSets(GameData data, BossSkillOptions options)
             && (skill.DamageParam1.Any(v => v > 0) || skill.DamageParam2.Any(v => v > 0));
         // Hero Saga: a boss skill whose show carries a warning telegraph (m_kWarningRange) sends it ahead of the hit.
         int warnEffect = warn is { EffectId: > 0, InTimeline: false } ? warn.EffectId : 0;
+        // The server's own ground warnings (BossSkillSets.Warnings) come first; Hero Saga's telegraph is the fallback.
+        var groundWarnings = GroundWarnings(skill.ScriptShow, template, chant, action, HitMoments(template, chant, action, 0));
+        if (groundWarnings.Length > 0) warnEffect = 0;
         int warnMs = warnEffect > 0 ? Math.Max(400, warn.DurationMs) : 0;
+        var hits = HitMoments(template, chant, action, warnMs);
         return new BossSkill
         {
             Id = id, Row = skill.Row, Logic = logic, CdMs = cd, ChantMs = chant, ActionMs = action,
@@ -373,7 +400,9 @@ public sealed class BossSkillSets(GameData data, BossSkillOptions options)
             FromPhase = from, ToPhase = to, Once = once,
             Area = shape, Radius = radius, Width = width, AngleDeg = angle, Reach = reach,
             MaxTargets = (int)Math.Max(1, skill.TargetMax),
-            HitMs = HitMoments(template, chant, action, warnMs), HighLevel = skill.SkillEffectLevel > 0,
+            HitMs = hits, HighLevel = skill.SkillEffectLevel > 0,
+            GroundWarnings = groundWarnings,
+            HitRings = shape == BossSkillArea.AroundSelf ? HitRings(template, chant, action, hits) : null,
             Damages = damages, HitsPlayers = damages || hostile.Length > 0,
             SelfBuffs = [.. skill.Buff1.Where(b => b.Length >= 3 && b[0] > 0).Concat(beneficial).Select(b => ((int)b[0], (int)b[1], (int)b[2]))],
             SummonNpc = SummonNpc(skill), SummonCount = SummonCountOf(skill), SummonLifeMs = SummonLifeOf(skill), SummonBlast = SummonBlastOf(skill),

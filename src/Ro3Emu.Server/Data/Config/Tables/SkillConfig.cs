@@ -13,9 +13,13 @@ public readonly partial record struct SkillConfig(JsonElement Row)
     [ConfigField("_iActivateCondition")] public partial long ActivateCondition { get; }
     [ConfigField("_iAffectByArrow")] public partial long AffectByArrow { get; }
     [ConfigField("_iAutoAssembly")] public partial long AutoAssembly { get; }
+    /// <summary>1: auto battle may cast the skill (Lua_CFG_SkillConfig.CanSkillAutoUse).</summary>
+    [ConfigField("_iAutoUse")] public partial long AutoUse { get; }
     [ConfigField("_iBasicType")] public partial long BasicType { get; }
     [ConfigField("_iCD")] public partial long Cd { get; }
     [ConfigField("_iCdModeGroup")] public partial long CdModeGroup { get; }
+    /// <summary>enum_ChantMoveEffectType: 0 Lock, 1 UnLock, 2 WalkUnLock (may the caster walk while chanting).</summary>
+    [ConfigField("_iChantMoveEffect")] public partial long ChantMoveEffect { get; }
     [ConfigField("_iChantFix")] public partial long ChantFix { get; }
     [ConfigField("_iChantVar")] public partial long ChantVar { get; }
     [ConfigField("_iDescription")] public partial JsonElement? Description { get; }
@@ -38,7 +42,9 @@ public readonly partial record struct SkillConfig(JsonElement Row)
     /// Whether the skill is a career or monster normal attack: _iIsNormalAtk 1, or a career's attack in JobAttackConfig.
     /// The Archer series' attack (1300001 HunterAttack) is the one JobAttackConfig row whose skill has _iIsNormalAtk 0.
     /// </summary>
-    public bool IsNormalAttack(GameData data) => IsNormalAtk == 1 || CareerAttacks(data).Contains(Id);
+    /// <summary>A Basic Attack row: flagged, or a job's attack (JobAttackConfig). A described hit dealt as such a row keeps its
+    /// id but has no group (AsDescribedHit), so the job list does not make it one.</summary>
+    public bool IsNormalAttack(GameData data) => IsNormalAtk == 1 || SkillId != 0 && CareerAttacks(data).Contains(Id);
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GameData, HashSet<long>> CareerAttackSets = [];
 
@@ -85,6 +91,8 @@ public readonly partial record struct SkillConfig(JsonElement Row)
     [ConfigField("_kMultiverseArray")] public partial long[] MultiverseArray { get; }
     [ConfigField("_kPreSkillRequired")] public partial long[][] PreSkillRequired { get; }
     [ConfigField("_kRange")] public partial long[] Range { get; }
+    /// <summary>The auto battle's behaviour tree (BehaviorTree/trees/&lt;name&gt;.lua); empty: never auto-cast.</summary>
+    [ConfigField("_kAutoAttackAI")] public partial string AutoAttackAI { get; }
     [ConfigField("_kScriptLogic")] public partial string ScriptLogic { get; }
     [ConfigField("_kShowDmg")] public partial long[] ShowDmg { get; }
     [ConfigField("_kSkillHighParam", Optional = true)] public partial JsonElement? SkillHighParam { get; }
@@ -92,16 +100,44 @@ public readonly partial record struct SkillConfig(JsonElement Row)
     [ConfigField("_kSpSkillParam")] public partial long[] SpSkillParam { get; }
 
     /// <summary>
-    /// This row as a hit whose damage only a description gives (talent procs): PATK * ratio (basis points) + flat, of an
-    /// element and a target cap (0 keeps the row's). It keeps the row's id, release and show, but drops its group, tags,
-    /// script, buffs and shown hit count, so no skill modifier, script effect or buff of the original applies to it.
+    /// The description's "@{n}" values: the numbers _iDescription lists after its text id, in order (its colour and link
+    /// tags are strings that are not numbers). Index 0 is @{1}.
     /// </summary>
-    public JsonElement AsDescribedHit(long ratio, long flat, long element, long targetMax = 0)
+    public double[] DescriptionArgs() => ArgsOf(Description);
+
+    /// <summary>The "@{n}" values of a SkillConfig or BuffConfig _iDescription.</summary>
+    internal static double[] ArgsOf(JsonElement? description)
+    {
+        if (description is not { ValueKind: JsonValueKind.Array } list) return [];
+        var args = new List<double>();
+        foreach (var item in list.EnumerateArray().Skip(1))
+            if (item.ValueKind == JsonValueKind.String && double.TryParse(item.GetString(), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double value)) args.Add(value);
+            else if (item.ValueKind == JsonValueKind.Number) args.Add(item.GetDouble());
+        return [.. args];
+    }
+
+    /// <summary>
+    /// This row as a hit whose damage only a description gives (talent procs): PATK * ratio (basis points) + flat, of an
+    /// element and a target cap (0 keeps the row's). It keeps the row's id, release, show and _kSkilltag, but drops its group,
+    /// categories (_kSkillCategory), script, buffs and shown hit count, so no skill modifier, script effect or buff of the
+    /// original applies to it. With an element given, an equipped arrow's element (_iAffectByArrow) does not replace it.
+    /// </summary>
+    /// <remarks>A described hit is no Basic Attack, whatever row it is dealt as: the texts give its own element ("Extra hits
+    /// of Neutral melee Physical damage ... not considered a Normal Attack"), so a Basic Attack's buffed element and its
+    /// exclusion from Skill damage do not reach it (inferred for the texts that do not say so). <paramref name="basicAttack"/>
+    /// keeps the row's flag.</remarks>
+    public JsonElement AsDescribedHit(long ratio, long flat, long element, long targetMax = 0, bool basicAttack = false)
     {
         var node = System.Text.Json.Nodes.JsonNode.Parse(Row.GetRawText())!.AsObject();
+        if (!basicAttack) node["_iIsNormalAtk"] = 0;
         node["_kDamageParam1"] = new System.Text.Json.Nodes.JsonArray(ratio);
         node["_kDamageParam2"] = new System.Text.Json.Nodes.JsonArray(flat);
-        if (element > 0) node["_iEleType"] = element;
+        if (element > 0)
+        {
+            node["_iEleType"] = element;
+            node["_iAffectByArrow"] = 0;
+        }
         if (targetMax > 0) node["_iTargetMax"] = targetMax;
         node["_iSkillID"] = 0;
         node["_kSkillCategory"] = new System.Text.Json.Nodes.JsonArray();

@@ -177,6 +177,11 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
             IsBoss = new Data.Config.NPCConfig(npc).NPCSubType is 3 or 4 or 6,
             AnswersBattleCall = aiRow is { } answer && new Data.Config.AIConfig(answer).BattleCallResponse == 1,
             HealsOnReturn = aiRow is not { } heal || new Data.Config.AIConfig(heal).UnFightBUFF.Contains(ResetHealBuff),
+            HatredDeclineSpeed = aiRow is { } hds ? (int)new Data.Config.AIConfig(hds).HatredDeclineSpeed : 0,
+            HatredDeclineTimeMs = aiRow is { } hdt ? (int)new Data.Config.AIConfig(hdt).HatredDeclineTime : 0,
+            MinHatredDecline = aiRow is { } mhd ? (int)new Data.Config.AIConfig(mhd).MinHatredDecline : 0,
+            TopHatredBuffId = new Data.Config.NPCConfig(npc).TopHatredBuff is { Length: > 0 } thb ? (int)thb[0] : 0,
+            ElementCounterResistance = A(AttributeId.EleReduce),
         };
     }
 
@@ -363,14 +368,16 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
     /// A monster outside the map's spawn groups (field MVPs): no group respawn, the caller decides when it comes back.
     /// </summary>
     public async Task<MonsterUnit?> SpawnSingleAsync(long scene, int npcId, MapPoint at, long instanceId = 0,
-        int hpRatio = 10000, int damageRatio = 10000, MonsterTemplate? customTemplate = null, bool grounded = true)
+        int hpRatio = 10000, int damageRatio = 10000, MonsterTemplate? customTemplate = null, bool grounded = true,
+        IEnumerable<CustomData>? customData = null)
         => await SpawnSingleAsync(instanceId == 0 ? RuntimeMapKey.Public(scene) : RuntimeMapKey.Private(scene, instanceId),
-            npcId, at, hpRatio, damageRatio, customTemplate, grounded);
+            npcId, at, hpRatio, damageRatio, customTemplate, grounded, customData);
 
     /// <summary>Spawn an independent actor on an explicit public line/private room/event runtime; <paramref name="grounded"/>
     /// false keeps the given height (NpcLevelPointRespawnConfig _iNotGroundBorn).</summary>
     public async Task<MonsterUnit?> SpawnSingleAsync(RuntimeMapKey runtime, int npcId, MapPoint at,
-        int hpRatio = 10000, int damageRatio = 10000, MonsterTemplate? customTemplate = null, bool grounded = true)
+        int hpRatio = 10000, int damageRatio = 10000, MonsterTemplate? customTemplate = null, bool grounded = true,
+        IEnumerable<CustomData>? customData = null)
     {
         if ((customTemplate ?? Template(npcId)) is not { } template || template.NpcId != npcId
             || _worldData.Map(runtime.SceneEntry) is not { } map
@@ -399,6 +406,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
                 DamageRatio = damageRatio,
                 NextRoamMs = NowMs + _random.Next(template.RoamTimeMs), Brain = this,
             };
+            if (customData != null) monster.CustomData.AddRange(customData); // in its first AOI entity
             state?.Units.Add(monster);
             await _world.AddUnitAsync(monster);
             if (state is not { Retired: true })
@@ -436,6 +444,9 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
     }
 
     internal Func<MonsterUnit, GameSession, bool>? TargetVisible { get; set; }
+
+    /// <summary>The player is hidden (CombatService.Stealthed): a target that hides is held, not lost (<see cref="HoldForHidden"/>).</summary>
+    internal Func<GameSession, bool>? TargetHidden { get; set; }
 
     /// <summary>Set by a gameplay: a player the monster never takes as its target (the siege castle spares its own
     /// camp, TerritoryWarsService.SiegeUnits).</summary>
@@ -602,15 +613,19 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
 
     private void Engage(MonsterUnit m, GameSession target, bool called)
     {
-        if (m.Dead || m.StaysOutOfBattle || m.ScriptDriven || m.WorldScene != target.WorldScene || TargetVisible?.Invoke(m, target) == false
-            || Spares?.Invoke(m, target) == true || m.Template.SpeedCm == 0 && m.Template.AttackRange <= 0) return;
+        if (!MayEngage(m, target)) return;
         bool entering = m.Target == null;
         if (entering) m.NextSwingMs = NowMs + 300;
-        if (!m.Hated.Contains(target)) m.Hated.Add(target);
-        SetTarget(m, target);
+        Hate(m, target); // MonsterService.Hatred
+        // Engaged already, it keeps its target: only hatred turns it (AddHatred).
+        if (entering) SetTarget(m, target);
         m.Returning = false;
         if (entering && !called && m.Template.BattleCallRange > 0) CallIntoBattle(m, target);
     }
+
+    private bool MayEngage(MonsterUnit m, GameSession target) =>
+        !m.Dead && !m.StaysOutOfBattle && !m.ScriptDriven && m.WorldScene == target.WorldScene && !Bots.BotBrain.Sleeps(target) && TargetVisible?.Invoke(m, target) != false
+        && Spares?.Invoke(m, target) != true && (m.Template.SpeedCm != 0 || m.Template.AttackRange > 0);
 
     /// <summary>
     /// AIConfig battle call (server-only fields; the client never reads them): a monster whose AI has _iBattleCallType
@@ -637,6 +652,8 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
         var previous = monster.Target;
         if (ReferenceEquals(previous, target)) return;
         monster.Target = target;
+        monster.HiddenSinceMs = 0; // a new target (or none) starts no hiding clock
+        EndDetour(monster); // a way round was found to the old target
         if (previous == null && target != null) LeaveRoute(monster); // MonsterService.March
         ReleaseSurroundSlot(monster);
         foreach (var handler in TargetChanged.Handlers) _loop.TrackRuntimeDetached("monster target change", () => handler(monster, previous, target));
@@ -651,6 +668,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
             m.NextSwingMs = NowMs + 300;
             if (m.Target == null) LeaveRoute(m); // MonsterService.March
         }
+        if (m.PetTarget != target) EndDetour(m);
         m.PetTarget = target;
         m.Returning = false;
     }
@@ -662,6 +680,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
             || OutOfLeash(m, target.X, target.Z))
         {
             m.PetTarget = null;
+            EndDetour(m);
             if (m.Target == null) Disengage(m, map);
             return;
         }
@@ -677,8 +696,9 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
         float dist = Distance(m.X, m.Z, target.X, target.Z);
         // A tower boss uses its specials on the pets it fights (inferred: the Pet Tower bosses run the MVP scripts).
         if (m.Template.Skills != null && !m.SpecialsOwnedByMvp && TryBossSkill(m, null, target, dist, now)) return;
-        if (dist <= m.Template.AttackRange + 0.5f)
+        if (dist <= m.Template.AttackRange + 0.5f && LineOfFire(m, target.X, target.Z))
         {
+            EndDetour(m);
             if (m.Moving)
             {
                 m.Moving = false;
@@ -686,34 +706,46 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
             }
             if (now >= m.NextSwingMs && AttackPet != null)
             {
-                m.NextSwingMs = now + m.Template.SwingIntervalMs;
+                m.NextSwingMs = now + m.SwingIntervalMs;
                 m.Face = Angle(m.X, m.Z, target.X, target.Z);
                 _loop.TrackRuntimeDetached("monster pet attack", () => AttackPet(m, target));
             }
             return;
         }
         if (m.Template.SpeedCm <= 0) return;
-        if (!m.Moving || now >= m.NextChaseMs)
+        if (!m.Moving || now >= m.NextChaseMs && !m.Detouring)
         {
+            if (NextDetourLeg(m, map, target.X, target.Z)) return;
             m.NextChaseMs = now + 400;
             float dx = target.X - m.X, dz = target.Z - m.Z;
             float go = Math.Min(MaxSegment, dist - m.Template.AttackRange * 0.8f);
-            if (go > 0.2f && !WalkTo(m, map, m.X + dx / dist * go, m.Z + dz / dist * go, 1f)) WalkAround(m, map, target.X, target.Z, now);
+            if (go > 0.2f ? !WalkTo(m, map, m.X + dx / dist * go, m.Z + dz / dist * go, 1f) : dist <= m.Template.AttackRange + ReachSlack)
+                WalkAround(m, map, target.X, target.Z, now);
         }
     }
 
     private void Fight(MonsterUnit m, MapInstance map, long now)
     {
         var target = m.Target!;
-        bool lost = target.Role == null || target.Dead || target.SceneLoading || TargetVisible?.Invoke(m, target) == false || target.WorldScene != m.WorldScene
-                    || OutOfLeash(m, target.Position.X, target.Position.Z);
+        UpdateHatred(m, now); // MonsterService.Hatred: decline, and entries gone stale or far dropped
+        bool hidden = TargetHidden?.Invoke(target) == true;
+        // A sleeping bot (its map has no real player) takes no part in a fight: it neither acts nor is written.
+        bool lost = target.Role == null || target.Dead || target.SceneLoading || Bots.BotBrain.Sleeps(target) || !hidden && TargetVisible?.Invoke(m, target) == false
+                    || target.WorldScene != m.WorldScene || OutOfLeash(m, target.Position.X, target.Position.Z) || !m.ThreatTable.ContainsKey(target);
         if (lost)
         {
-            // Attackers still near: it fights on, instead of resetting while it is being hit (inferred: nearest first).
+            // Attackers still near: it fights on, instead of resetting while it is being hit (inferred: the one with the
+            // most hatred, the nearest among equals).
             if (NextHated(m, target) is { } next) SetTarget(m, next);
             else Disengage(m, map);
             return;
         }
+        if (hidden)
+        {
+            HoldForHidden(m, map, target, now);
+            return;
+        }
+        m.HiddenSinceMs = 0;
         if (m.BusyUntilMs > now)
         {
             // A special skill is being cast: the boss holds its ground and does not swing.
@@ -726,28 +758,59 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
         }
         float dist = Distance(m, target);
         if (m.Template.Skills != null && !m.SpecialsOwnedByMvp && TryBossSkill(m, target, null, dist, now)) return;
-        bool inReach = dist <= m.Template.AttackRange + 0.5f;
+        bool inReach = dist <= m.Template.AttackRange + 0.5f && LineOfFire(m, target.Position.X, target.Position.Z);
         // AIConfig _iIsSurround: walk to a slot around the target instead, between swings (MonsterService.Surround).
-        if (!(inReach && SwingHolds(m, now)) && SurroundSlot(m, target) is { } slot
-            && WalksToSlot(m, map, slot, inReach, now)) return;
+        // A way round a wall runs before the surround ring: a step toward the slot would turn it back into the wall.
+        // A slot with no line to the target (behind a wall) is not taken: the monster would leave its shot to stand there.
+        if (!(inReach && SwingHolds(m, now)) && (inReach || !OnDetour(m)) && SurroundSlot(m, target) is { } slot
+            && SlotInLine(m, slot, target) && WalksToSlot(m, map, slot, inReach, dist, now)) return;
         if (inReach)
         {
+            EndDetour(m);
             Swing(m, target, now);
             return;
         }
         if (m.Template.SpeedCm <= 0) return;
-        // Chase: re-path toward the target every 400 ms or when the segment ended.
-        if (!m.Moving || now >= m.NextChaseMs)
+        // Chase: re-path toward the target every 400 ms or when the segment ended; a leg round an obstacle runs to its end,
+        // else the straight walk pulled the monster back into the wall it was going round.
+        if (!m.Moving || now >= m.NextChaseMs && !m.Detouring)
         {
+            if (NextDetourLeg(m, map, target.Position.X, target.Position.Z)) return;
             m.NextChaseMs = now + ChaseRepathMs;
             float dx = target.Position.X - m.X, dz = target.Position.Z - m.Z;
             float len = MathF.Sqrt(dx * dx + dz * dz);
             float go = Math.Min(MaxSegment, len - m.Template.AttackRange * ApproachShare);
-            // An obstacle on the straight line is walked around, as FightPet does (#398).
-            if (go > MinChaseStep && !WalkTo(m, map, m.X + dx / len * go, m.Z + dz / len * go, 1f))
+            // An obstacle on the straight line is walked around, as FightPet does (#398); so is a wall between a monster
+            // already in range and its target.
+            if (go > MinChaseStep ? !WalkTo(m, map, m.X + dx / len * go, m.Z + dz / len * go, 1f) : len <= m.Template.AttackRange + ReachSlack)
                 WalkAround(m, map, target.Position.X, target.Position.Z, now);
         }
     }
+
+    /// <summary>
+    /// (inferred) A monster swings or shoots only along a line the nav grid lets it walk: an Archer Skeleton shot through
+    /// the wall of the Pyramid at a player in range on the other side. The client data has no line
+    /// of sight for server-driven attacks (its normal attacks carry _iPassBlock 0); a wall is the cells the nav grid does
+    /// not let anyone stand on. A monster that cannot walk (SpeedCm 0: Mandragora, Greatest General) cannot go round a
+    /// wall either, so it hits as before rather than stand helpless behind a pillar (inferred).
+    /// </summary>
+    private bool LineOfFire(MonsterUnit m, float x, float z) =>
+        m.Template.SpeedCm <= 0 || LineOfFire(_worldData.Map(m.SceneEntry)?.Nav, m.X, m.Y, m.Z, x, z);
+
+    internal static bool LineOfFire(NavGrid? nav, float fromX, float fromY, float fromZ, float x, float z)
+    {
+        if (nav == null) return true;
+        // A player at the edge of a wall may stand in a cell the grid marks blocked (NavGrid.NearestWalkable, as the walk
+        // check allows): the line runs to the walkable cell beside it.
+        if (nav.NearestWalkable(x, z, fromY) is { } end) (x, z) = (end.X, end.Z);
+        // The line stops short of the target, whose own cell may be one the grid does not count as walkable (an edge).
+        float dx = x - fromX, dz = z - fromZ, len = MathF.Sqrt(dx * dx + dz * dz);
+        if (len <= TargetCellSlack) return true;
+        float t = (len - TargetCellSlack) / len;
+        return nav.CanWalk(fromX, fromY, fromZ, fromX + dx * t, fromZ + dz * t);
+    }
+
+    private const float TargetCellSlack = 0.5f;
 
     /// <summary>The swing reach a target in range is given (Fight's and FightPet's in-reach test).</summary>
     private const float ReachSlack = 0.5f;
@@ -772,18 +835,67 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
         }
         if (now >= m.NextSwingMs && Attack != null)
         {
-            m.NextSwingMs = now + m.Template.SwingIntervalMs;
+            m.NextSwingMs = now + m.SwingIntervalMs;
             m.Face = Angle(m.X, m.Z, target.Position.X, target.Position.Z);
             _loop.TrackRuntimeDetached("monster attack", () => Attack(m, target));
         }
     }
 
+    /// <summary>
+    /// The target hid (Hiding, Cloaking, Camouflage: "invisible and untargetable"), which the client gives no monster rule
+    /// for (#648, inferred): the monster turns to another player it hates and can see, else to a tower pet of its room;
+    /// with neither it stands and keeps the hidden player, unhealed, until HateClearTime passes, as an entry that stops
+    /// growing is dropped (MonsterService.Hatred), and then gives up. It takes the player again once seen.
+    /// </summary>
+    private void HoldForHidden(MonsterUnit m, MapInstance map, GameSession hidden, long now)
+    {
+        if (VisibleHated(m, hidden) is { } other)
+        {
+            SetTarget(m, other);
+            return;
+        }
+        if (NearestTowerPet(m, map) is { } pet)
+        {
+            m.HiddenSinceMs = 0; // the pet fight is no time spent waiting for the hidden player
+            Engage(m, pet);
+            return;
+        }
+        if (m.HiddenSinceMs == 0) m.HiddenSinceMs = now;
+        else if (HatredParams.ClearTimeMs > 0 && now - m.HiddenSinceMs >= HatredParams.ClearTimeMs)
+        {
+            Disengage(m, map);
+            return;
+        }
+        if (m.Moving)
+        {
+            m.Moving = false;
+            SendStop(m, now);
+        }
+    }
+
+    /// <summary>The player it hates most among the ones it can still fight and see, the hidden one aside; none removed.</summary>
+    private GameSession? VisibleHated(MonsterUnit m, GameSession hidden) => m.ThreatTable
+        .Where(e => e.Key != hidden && e.Key.Role != null && !e.Key.Dead && !e.Key.SceneLoading && e.Key.WorldScene == m.WorldScene
+            && TargetVisible?.Invoke(m, e.Key) != false && !OutOfLeash(m, e.Key.Position.X, e.Key.Position.Z))
+        .OrderByDescending(e => e.Value.Value).ThenBy(e => Distance(m.X, m.Z, e.Key.Position.X, e.Key.Position.Z))
+        .Select(e => e.Key).FirstOrDefault();
+
+    /// <summary>The nearest live tower pet of the monster's room within its leash.</summary>
+    private static TowerPetUnit? NearestTowerPet(MonsterUnit m, MapInstance map) => m.InstanceId == 0 ? null : map.Units
+        .OfType<TowerPetUnit>().Where(p => !p.Dead && p.Hp > 0 && p.WorldScene == m.WorldScene && !OutOfLeash(m, p.X, p.Z))
+        .OrderBy(p => Distance(m.X, m.Z, p.X, p.Z)).FirstOrDefault();
+
     private GameSession? NextHated(MonsterUnit m, GameSession lost)
     {
-        m.Hated.Remove(lost);
-        m.Hated.RemoveAll(p => p.Role == null || p.Dead || p.SceneLoading || p.WorldScene != m.WorldScene || TargetVisible?.Invoke(m, p) == false
-            || OutOfLeash(m, p.Position.X, p.Position.Z));
-        return m.Hated.Count == 0 ? null : m.Hated.MinBy(p => Distance(m.X, m.Z, p.Position.X, p.Position.Z));
+        m.ThreatTable.Remove(lost);
+        // Dictionary allows Remove while it is enumerated.
+        foreach (var p in m.ThreatTable.Keys)
+            if (p.Role == null || p.Dead || p.SceneLoading || p.WorldScene != m.WorldScene || TargetVisible?.Invoke(m, p) == false
+                || OutOfLeash(m, p.Position.X, p.Position.Z))
+                m.ThreatTable.Remove(p);
+        if (m.ThreatTable.Count == 0) return null;
+        return m.ThreatTable.OrderByDescending(e => e.Value.Value)
+            .ThenBy(e => Distance(m.X, m.Z, e.Key.Position.X, e.Key.Position.Z)).First().Key;
     }
 
     /// <summary>A straight walk failed: the first leg of a route around the obstacle, at most once in <see cref="PathBackoffMs"/>, as the search runs inside the monster tick.</summary>
@@ -791,21 +903,70 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
     {
         if (now < m.NextPathMs || _worldData.Map(m.SceneEntry)?.Nav is not { } nav) return false;
         m.NextPathMs = now + PathBackoffMs;
-        var route = nav.FindPath(m.X, m.Y, m.Z, x, z, MaxSegment);
+        var goal = (x, z); // the target as it stands: NextDetourLeg measures its drift from here
+        // A target in a blocked edge cell is reached at the walkable cell beside it; FindPath refuses a blocked goal.
+        if (nav.NearestWalkable(x, z, m.Y) is { } end) (x, z) = (end.X, end.Z);
+        var route = nav.FindPath(m.X, m.Y, m.Z, x, z, MaxSegment, DetourNodes);
         if (route == null) return false;
-        foreach (var (toX, _, toZ) in route)
-            if (Distance(m.X, m.Z, toX, toZ) > 0.2f) return WalkTo(m, map, toX, toZ, 1f);
-        return false;
+        var legs = new Queue<(float X, float Z)>(route.Where(p => Distance(m.X, m.Z, p.X, p.Z) > 0.2f).Select(p => (p.X, p.Z)));
+        if (legs.Count == 0 || !WalkTo(m, map, legs.Peek().X, legs.Peek().Z, 1f)) return false;
+        legs.Dequeue();
+        (m.Detour, m.DetourGoal, m.Detouring) = (legs, goal, true);
+        return true;
     }
+
+    /// <summary>A leg of the way round ended: the next one, while the target stays within <see cref="DetourDrift"/> of
+    /// where the route was found (inferred). Without it the straight chase walked the monster back into the wall the first
+    /// leg led it away from.</summary>
+    private bool NextDetourLeg(MonsterUnit m, MapInstance map, float targetX, float targetZ)
+    {
+        if (m.Moving || m.Detour is not { Count: > 0 } legs
+            || Distance(m.DetourGoal.X, m.DetourGoal.Z, targetX, targetZ) > DetourDrift)
+        {
+            if (!m.Moving) EndDetour(m);
+            return false;
+        }
+        var (toX, toZ) = legs.Peek();
+        var goal = m.DetourGoal;
+        if (!WalkTo(m, map, toX, toZ, 1f))
+        {
+            EndDetour(m);
+            return false;
+        }
+        legs.Dequeue();
+        (m.Detour, m.DetourGoal, m.Detouring) = (legs, goal, true);
+        return true;
+    }
+
+    private bool SlotInLine(MonsterUnit m, (float X, float Z) slot, GameSession target) => m.Template.SpeedCm <= 0
+        || LineOfFire(_worldData.Map(m.SceneEntry)?.Nav, slot.X, m.Y, slot.Z, target.Position.X, target.Position.Z);
+
+    /// <summary>A way round under way: walking one of its legs, or between them.</summary>
+    private static bool OnDetour(MonsterUnit m) => m.Detouring && m.Moving || m.Detour is { Count: > 0 };
+
+    private static void EndDetour(MonsterUnit m)
+    {
+        m.Detouring = false;
+        m.Detour = null;
+    }
+
+    /// <summary>How far the target may move from where a way round was found before it is searched again (inferred).</summary>
+    private const float DetourDrift = 2f;
 
     private const int PathBackoffMs = 1000;
 
+    /// <summary>The cells one search round an obstacle may expand, inside the monster tick: a target on a walkable island the
+    /// monster cannot reach would otherwise cost the full FindPath budget every <see cref="PathBackoffMs"/> (the same budget
+    /// as the player walk check, SceneService.DetourNodes; inferred).</summary>
+    private const int DetourNodes = 4000;
+
     private void Disengage(MonsterUnit m, MapInstance map)
     {
-        m.Hated.Clear();
+        m.ThreatTable.Clear();
         EndBossSkills(m, interrupt: true);
         SetTarget(m, null);
         m.PetTarget = null;
+        EndDetour(m);
         if (m.March is { } march)
         {
             // Back on its way from where the fight ended, not home, and to the goal again if the fight drew it off.
@@ -842,6 +1003,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
         m.EndMs = now + (long)Math.Max(1, len / speed * 1000);
         m.SegmentSpeed = speed;
         m.Moving = true;
+        EndDetour(m); // any other walk ends a way round; WalkAround and NextDetourLeg set it again
         m.Face = Angle(m.X, m.Z, x, z);
         _loop.TrackRuntimeDetached("monster move", () => _world.MoveUnitAsync(m, new MovementChangeNtf
         {
@@ -928,7 +1090,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
         }
         m.Dead = true;
         m.Moving = false;
-        m.Hated.Clear();
+        m.ThreatTable.Clear();
         EndBossSkills(m, interrupt: true);
         SetTarget(m, null);
         m.PetTarget = null;
@@ -953,10 +1115,19 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
             Schedule(state, TimeSpan.FromSeconds(Math.Max(1, m.Group.RespawnSeconds)), async () =>
             {
                 if (state.Retired || _worldData.Map(m.SceneEntry) is not { } map) return;
-                await SpawnAsync(m.RuntimeMap, state, map, m.Group, m.Template.NpcId);
+                await SpawnAsync(m.RuntimeMap, state, map, m.Group, m.Template.NpcId, HomeIfFree(state, m));
             });
         });
     }
+
+    /// <summary>
+    /// A replacement comes back at the dead monster's own spawn point (inferred). A pool group spreads its Total over
+    /// more points than it fills (Shipwreck Labyrinth: 123 of 165), so a replacement at any free point of the map left
+    /// the rooms a player hunts in emptier with every kill. Another replacement may have taken the point meanwhile:
+    /// then any free one.
+    /// </summary>
+    private static SpawnPoint? HomeIfFree(SpawnState state, MonsterUnit m) =>
+        state.UsedPoints.TryGetValue(m.Group.Id, out var used) && used.Contains(m.Home.Id) ? null : m.Home;
 
     public static float Distance(WorldUnit u, GameSession p) => Distance(u.X, u.Z, p.Position.X, p.Position.Z);
 

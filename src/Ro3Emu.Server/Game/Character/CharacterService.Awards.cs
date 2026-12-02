@@ -99,13 +99,14 @@ public sealed partial class CharacterService
         byte[]? taskRuntimeState = null, int manifestType = 1, byte[]? expectedDaily = null,
         byte[]? nextDaily = null, byte[]? expectedTasks = null, Action<RoleItemPlanBuilder>? persist = null,
         bool stateLockHeld = false, Action? committed = null, EconomyMutation? familyEconomy = null,
-        OwnedAwardSource? ownedAward = null, bool suppressRewardNotice = false, IReadOnlyList<int>? rewardIndexes = null)
+        OwnedAwardSource? ownedAward = null, bool suppressRewardNotice = false, IReadOnlyList<int>? rewardIndexes = null,
+        bool holdKillBagSync = false)
     {
         using var _ = stateLockHeld ? null : await LockAsync(session);
         var context = RequireOwnedRole(session);
         return await ApplyAwardCoreAsync(session, context, plan, taskBaseExp, costs, deliveredTaskState,
             taskRuntimeState, manifestType, expectedDaily, nextDaily, expectedTasks, persist, committed,
-            familyEconomy, ownedAward, suppressRewardNotice, rewardIndexes);
+            familyEconomy, ownedAward, suppressRewardNotice, rewardIndexes, holdKillBagSync);
     }
 
     private sealed class AwardStaging
@@ -140,6 +141,7 @@ public sealed partial class CharacterService
         public int ManifestType;
         public bool SuppressRewardNotice;
         public IReadOnlyList<int>? RewardIndexes;
+        public bool HoldKillBagSync;
         public Action<RoleItemPlanBuilder>? Persist;
         public Action? Committed;
         public EconomyMutation? FamilyEconomy;
@@ -152,7 +154,7 @@ public sealed partial class CharacterService
         byte[]? taskRuntimeState, int manifestType, byte[]? expectedDaily, byte[]? nextDaily,
         byte[]? expectedTasks, Action<RoleItemPlanBuilder>? persist, Action? committed,
         EconomyMutation? familyEconomy, OwnedAwardSource? ownedAward, bool suppressRewardNotice,
-        IReadOnlyList<int>? rewardIndexes = null)
+        IReadOnlyList<int>? rewardIndexes = null, bool holdKillBagSync = false)
     {
         long roleId = session.Role!.Id;
         context.AssertRole(roleId);
@@ -184,7 +186,7 @@ public sealed partial class CharacterService
             DeliveredTaskState = deliveredTaskState, TaskRuntimeState = taskRuntimeState,
             ExpectedDaily = expectedDaily, NextDaily = nextDaily, ExpectedTasks = expectedTasks,
             ManifestType = manifestType, SuppressRewardNotice = suppressRewardNotice, RewardIndexes = rewardIndexes,
-            Persist = persist, Committed = committed, FamilyEconomy = familyEconomy, OwnedAward = ownedAward,
+            HoldKillBagSync = holdKillBagSync, Persist = persist, Committed = committed, FamilyEconomy = familyEconomy, OwnedAward = ownedAward,
         };
         if (!DeductAwardCosts(staging)) return false;
         StageAwardGrants(staging);
@@ -209,7 +211,7 @@ public sealed partial class CharacterService
             if (IsCurrency(entry)) { s.StagedProgress.Currency[entry] -= count; continue; }
             long remaining = count;
             var stacks = s.Items.Where(i => i.Grid == 0 && i.Entry == entry && !EmblemService.IsReserved(s.Session, i)
-                && !TotemService.IsReserved(s.Session, i)).OrderBy(i => i.Stack).ToList();
+                && !TotemService.IsReserved(s.Session, i)).OrderBy(i => i.IsLocked).ThenBy(i => i.Stack).ToList(); // a locked stack last
             foreach (var item in stacks)
             {
                 if (remaining == 0) break;
@@ -275,10 +277,10 @@ public sealed partial class CharacterService
     {
         var row = data.Row("ItemConfig", grant.Entry)!.Value;
         int stackLimit = GameData.Int(row, "_iType") == ItemTypeEquip ? 1 : (int)Math.Max(1, GameData.Int(row, "_iStackLimit"));
-        int pack = TotemService.IsTotem(data, grant.Entry) ? 4 : EmblemService.IsEmblem(data, grant.Entry) ? 5 : ConfigPack(row);
+        int pack = ConfigPack(data, row);
         int left = grant.Count;
         var created = new List<InvItem>();
-        foreach (var item in s.Items.Where(i => CanStackGrant(i, grant.Entry, stackLimit, grant.BindType, grant.ExpireTimeStamp)))
+        foreach (var item in s.Items.Where(i => CanStackGrant(i, pack, grant.Entry, stackLimit, grant.BindType, grant.ExpireTimeStamp)))
         {
             int add = Math.Min(left, stackLimit - item.Stack);
             item.Stack += add;
@@ -399,6 +401,15 @@ public sealed partial class CharacterService
         log.LogError(error, "Committed E03 award publication is unresolved; role {Role} requires recovery", roleId);
     }
 
+    /// <summary>
+    /// An award a kill earned (the Pass EXP of ActivityPassService) that only adds to currencies and stacks joins the kill's
+    /// held bag sync (KillBagSync, #708) instead of sending its own 5009. Anything with a cost or a new item instance
+    /// still syncs at once.
+    /// </summary>
+    private bool HoldsKillBagSync(AwardStaging s) =>
+        s.HoldKillBagSync && s.Expense.Count == 0 && s.Items.All(i => s.OldItemGuids.Contains(i.Guid))
+        && KillBags?.Defer(s.Session) == true;
+
     private async Task PresentAwardAsync(AwardStaging s)
     {
         var session = s.Session;
@@ -406,7 +417,9 @@ public sealed partial class CharacterService
             foreach (var item in s.Received.Where(i => i.Guid > 0 && s.Items.Contains(i))) session.Profile.NewItems.Add(item.Guid);
         else
             foreach (var item in s.Items.Where(i => i.Guid > 0 && !s.OldItemGuids.Contains(i.Guid))) session.Profile.NewItems.Add(item.Guid);
-        if (s.Expense.Count > 0 || s.Plan.Grants.Any(g => g.Entry is not (BaseExpItem or JobExpItem))) await SyncItemsAsync(session);
+        if ((s.Expense.Count > 0 || s.Plan.Grants.Any(g => g.Entry is not (BaseExpItem or JobExpItem)))
+            && !HoldsKillBagSync(s))
+            await SyncItemsAsync(session);
         if (s.BaseExp > 0 || s.JobExp > 0)
         {
             await SyncAsync(session, RoleBaseInfoSync, BuildBaseInfo(session));
@@ -483,6 +496,9 @@ public sealed partial class CharacterService
         foreach (var (key, value) in source.Currency) result.Currency[key] = value;
         foreach (var (key, value) in source.Skills) result.Skills[key] = value;
         foreach (var (key, value) in source.SkillBar) result.SkillBar[key] = value;
+        // Never saved, but a staged or preview copy must still know the skills its equipment grants: SkillService.Build
+        // prunes the bar and the Auto-Battle lists against the copy, and dropped a card skill as unlearned (#571).
+        foreach (var (key, value) in source.GrantedSkills) result.GrantedSkills[key] = value;
         return result;
     }
 
@@ -523,12 +539,11 @@ public sealed partial class CharacterService
         }
         bool firstSightCandidate = persist && notifyItemGained && count > 0;
         int gainedCount = count;
-        // Soul Echo uses PackType_Emblem=5 even though its exported ItemConfig._iBagTab is 1.
-        int pack = TotemService.IsTotem(data, entry) ? 4 : EmblemService.IsEmblem(data, entry) ? 5 : ConfigPack(row);
+        int pack = ConfigPack(data, row);
         // (inferred) Even unappraised gear (some ItemConfig rows allow a stack of 2) gets one GUID per piece:
         // rolled stats, appraisal and enchantments belong to the instance and must never merge with another roll.
         int stackLimit = GameData.Int(row, "_iType") == ItemTypeEquip ? 1 : (int)Math.Max(1, GameData.Int(row, "_iStackLimit"));
-        foreach (var item in session.Items.Where(i => CanStackGrant(i, entry, stackLimit, bind)))
+        foreach (var item in session.Items.Where(i => CanStackGrant(i, pack, entry, stackLimit, bind)))
         {
             if (count == 0) break;
             int add = Math.Min(count, stackLimit - item.Stack);
@@ -557,9 +572,10 @@ public sealed partial class CharacterService
         return changed;
     }
 
-    /// <summary>(inferred) Plain rewards stack only onto plain, unlocked instances with the same permanent binding.</summary>
-    internal static bool CanStackGrant(InvItem item, int entry, int limit, int bind, long bindExpire = 0) =>
-        item.Grid == 0 && !item.IsLocked && item.Entry == entry && item.Stack < limit
+    /// <summary>(inferred) Plain rewards stack only onto plain, unlocked instances with the same permanent binding, in the
+    /// bag pack the grant goes to: a stack in the merchant cart (100) or a storage is not the bag.</summary>
+    internal static bool CanStackGrant(InvItem item, int pack, int entry, int limit, int bind, long bindExpire = 0) =>
+        item.Grid == 0 && item.Pack == pack && !item.IsLocked && item.Entry == entry && item.Stack < limit
         && (item.Attrs?.Count ?? 0) == 0 && (item.StringAttrs?.Count ?? 0) == 0 && item.Enchantments.Count == 0
         && item.BindType == bind && item.BindExpire == bindExpire;
 }

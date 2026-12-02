@@ -92,7 +92,7 @@ public sealed partial class DailyActivityService : IRoleLifecycle
         builder.OnLoad(RoleLifecycleOrder.LoadDaily, "DailyActivityService.Load", s => Load(s));
         builder.OnLogin(RoleLifecycleOrder.LoginDaily, "DailyActivityService.Login", s => LoginAsync(s));
         builder.OnLeave(RoleLifecycleOrder.LeaveDailyBoundary, "daily boundary", "DailyActivityService.Reconcile",
-            s => ReconcileAsync(s), condition: ctx => !ctx.DeferDailyBoundary);
+            s => ReconcileAsync(s), condition: ctx => !ctx.DeferDailyBoundary && !ctx.Session.IsBot);
     }
 }
 
@@ -414,14 +414,15 @@ public sealed partial class WildAfkService : IRoleLifecycle
         builder.OnLoad(RoleLifecycleOrder.LoadWildAfk, "WildAfkService.Load", Load);
         builder.OnLogin(RoleLifecycleOrder.LoginWildAfk, "WildAfkService.Login", LoginAsync);
         builder.OnLogin(RoleLifecycleOrder.LoginWildAfkReconcile, "WildAfkService.Reconcile", ReconcileAsync);
-        builder.OnLeaveContext(RoleLifecycleOrder.LeaveWildAfk, "afk", "WildAfkService.Leave", ctx =>
+        builder.OnLeaveContext(RoleLifecycleOrder.LeaveWildAfk, "afk", "WildAfkService.Leave", async ctx =>
         {
             var s = ctx.Session;
-            // AFK.Leave detaches its session state. A held old-day award still needs the old
-            // daily/task rows on the next login, so the ordinary daily reset must wait for it.
-            ctx.DeferDailyBoundary = PendingDailyAward(s.Activities.WildAfk, s.Activities.Daily, s.Tasks, s.Activities.DailyRows);
-            return LeaveAsync(s);
-        });
+            var afkState = s.Activities.WildAfk;
+            // LeaveAsync finishes the final AFK tick and detaches s.Activities.WildAfk. Check PendingDailyAward
+            // afterward on the captured state so an award earned during that final tick still defers daily reset.
+            await LeaveAsync(s);
+            ctx.DeferDailyBoundary = PendingDailyAward(afkState, s.Activities.Daily, s.Tasks, s.Activities.DailyRows);
+        }, condition: ctx => !ctx.Session.IsBot); // a bot's AFK state is never saved
     }
 }
 
@@ -495,8 +496,8 @@ public sealed partial class TimedBattleService : IRoleLifecycle
         builder.OnLeaveKeys(RoleLifecycleOrder.LeaveKeysTimedBattles, "TimedBattleService.CleanupKeys", CleanupKeys);
         builder.OnLeave(RoleLifecycleOrder.LeaveTimedBattle, "timed battle", "TimedBattleService.LeaveRole", async s =>
         {
-            await LeaveRoleAsync(s);
-            s.Instances.EventFaction = 0;
+            try { await LeaveRoleAsync(s); }
+            finally { s.Instances.EventFaction = 0; }
         });
     }
 }

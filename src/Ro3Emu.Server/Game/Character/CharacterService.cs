@@ -15,7 +15,7 @@ namespace Ro3Emu.Server.Game;
 /// requests that change them. Numbers come from the client's own tables (AttriBaseLvConfig, AttributeConversionConfig,
 /// BaseLvConfig, JobLvConfig, BasePointConfig, EquipConfig).
 /// </summary>
-public sealed partial class CharacterService(RoleStore roles, ItemStore itemStore, GameData data, ILogger<CharacterService> log,
+public sealed partial class CharacterService(RoleStore roles, ItemStore itemStore, GameData data, ILogger<CharacterService> log, GameLoop loop,
     ExpBonusService? expBonus = null) // Hero Saga: ExpBonusService
 {
     public ExpBonusService? ExpBonus => expBonus;
@@ -96,6 +96,9 @@ public sealed partial class CharacterService(RoleStore roles, ItemStore itemStor
     internal Func<long>? TickSerial { get; set; }
     public Func<GameSession, long>? TitleOf { get; set; }
     public OrderedHook<Func<GameSession, IEnumerable<(long Id, double Value)>>> ExtraAttributes { get; } = new("CharacterService.ExtraAttributes");
+    /// <summary>What the Guild War Technology attributes depend on (GuildTechService.MemoKey): the playing method they count
+    /// for and the guild's level map, compared by reference. Part of the stats memo's key.</summary>
+    public Func<GameSession, (long Method, object? Levels)>? GuildTechKey { get; set; }
     public Func<GameSession, IReadOnlyList<(long Id, double Value)>?>? MatchAttributes { get; set; }
     public OrderedHook<Func<GameSession, IEnumerable<(int Id, long Value)>>> DynamicProperties { get; } = new("CharacterService.DynamicProperties");
     public Func<GameSession, int, int, Task>? GiveBuff { get; set; }
@@ -107,6 +110,8 @@ public sealed partial class CharacterService(RoleStore roles, ItemStore itemStor
     internal Func<GameSession, MonsterUnit, Ownership.ReservationKey[]>? GetKillTaskParticipantKeys { get; set; }
     internal Action<GameSession, MonsterUnit, RewardSettlement>? StageKillTaskObligations { get; set; }
     internal TimeProvider UseClock { get; set; } = TimeProvider.System;
+    /// <summary>The held bag sync of kills (KillBagSync); null in hosts that do not wire it.</summary>
+    internal KillBagSync? KillBags { get; set; }
 
     /// <summary>What a new character finds in the bag: Beginner Potions, a Novice Dagger, a Cotton Shirt, some Zeny.</summary>
     internal static readonly (int Entry, int Count)[] StarterKit = [(1000000, 20), (2010121, 1), (2550120, 1), (ZenyId, 1000)];
@@ -114,6 +119,9 @@ public sealed partial class CharacterService(RoleStore roles, ItemStore itemStor
     /// <summary>The ledger receipt of a starter kit (CharacterFamilyEconomy: its goods are StarterGrant sources). A
     /// character with the kit and no such receipt got it before the kit was recorded (PanelBackend's duplication check).</summary>
     internal const string StarterKitEconomyKind = "cd13a/character-starter-kit";
+
+    /// <summary>The ledger receipt of replacing legacy unusable 1255010 Blue Cards placeholders at login.</summary>
+    internal const string BlueCardMigrationEconomyKind = "cd13a/character-blue-card-migration";
 
     // ---- helpers ----
 
@@ -146,8 +154,42 @@ public sealed partial class CharacterService(RoleStore roles, ItemStore itemStor
         public Action<GameSession>[]? PendingStateChanged { get; set; }
     }
 
-    /// <summary>After a committed inventory, equipment or stat change; listeners defer any grant work.</summary>
+    /// <summary>After a committed inventory, equipment or stat change; listeners defer any grant work. A monster kill's
+    /// reward raises it only when it touched what a listener reads (CharacterInventoryService.QuietKillReward).</summary>
     public SyncHook<GameSession> StateChanged { get; } = new("CharacterService.StateChanged");
+
+    /// <summary>Only the Astral Level (ParagonLevel/ParagonExp) moved: EXP past the level cap from a kill or a party share.
+    /// <see cref="StateChanged"/> would wake every listener for it; only ParagonService reads it.</summary>
+    public SyncHook<GameSession> AstralChanged { get; } = new("CharacterService.AstralChanged");
+
+    private readonly List<Func<IEnumerable<long>>> _stateEntrySources = [];
+    private readonly Lock _stateEntriesLock = new();
+    private volatile HashSet<int>? _stateEntries;
+
+    /// <summary>
+    /// Items and currencies a <see cref="StateChanged"/> listener reads beyond levels and equipment: quest collect and
+    /// submit targets, condition item counts, daily activity points, pass EXP and tokens, vigor, guild currencies. Each
+    /// listener names its own when it subscribes (read from the tables on first use); a kill reward that grants one of
+    /// them raises the event.
+    /// </summary>
+    internal void WatchStateEntries(Func<IEnumerable<long>> entries)
+    {
+        lock (_stateEntriesLock)
+        {
+            _stateEntrySources.Add(entries);
+            _stateEntries = null; // a listener that subscribes late (GuildWartimeService at the first login) is counted too
+        }
+    }
+
+    internal bool WatchesStateEntry(int entry)
+    {
+        var entries = _stateEntries;
+        if (entries == null)
+            lock (_stateEntriesLock)
+                entries = _stateEntries ??= [.. _stateEntrySources.SelectMany(source => source())
+                    .Where(e => e is > 0 and <= int.MaxValue).Select(e => (int)e)];
+        return entries.Contains(entry);
+    }
 
     /// <summary>For CardService: item, stat and look updates after socket changes (caller holds the lock).</summary>
     internal async Task ItemsChangedAsync(GameSession session, bool stats)
@@ -208,7 +250,7 @@ public sealed partial class CharacterService(RoleStore roles, ItemStore itemStor
     public Task UseItemAsync(GameSession session, ItemUseReq req) => _inventory.UseItemAsync(session, req);
     internal Task<int> AutoUseItemAsync(GameSession session, long guid) => _inventory.AutoUseItemAsync(session, guid);
     public Task SortAsync(GameSession session, ArrangeItemReq req) => _inventory.SortAsync(session, req);
-    internal static int ConfigPack(JsonElement row) => CharacterInventoryService.ConfigPack(row);
+    internal static int ConfigPack(GameData data, JsonElement row) => CharacterInventoryService.ConfigPack(data, row);
     internal int PlainGrantError(GameSession session, IReadOnlyList<(int Entry, int Count)> goods,
         IReadOnlyList<InvItem>? exactGoods = null, IReadOnlyDictionary<int, long>? currencyGoods = null,
         IReadOnlyList<(int Entry, int Count, int Bind)>? boundGoods = null) =>
@@ -225,6 +267,7 @@ public sealed partial class CharacterService(RoleStore roles, ItemStore itemStor
         CharacterInventoryService.CaptureEconomicSync(session, id, snapshot);
     internal JsonElement? StrengthenRow(int grid, int level) => _inventory.StrengthenRow(grid, level);
     internal JsonElement? RefineRow(int grid, int level) => _inventory.RefineRow(grid, level);
+    internal HashSet<int> WornGrids(IEnumerable<InvItem> worn) => _inventory.WornGrids(worn);
     internal int Resonance(GameSession session, string table) => _inventory.Resonance(session, table);
     internal void SaveEquipLevels(GameSession session) => _inventory.SaveEquipLevels(session);
     internal Task EquipLevelsChangedAsync(GameSession session, bool persist = true) => _inventory.EquipLevelsChangedAsync(session, persist);
@@ -234,8 +277,8 @@ public sealed partial class CharacterService(RoleStore roles, ItemStore itemStor
     internal static bool IsAppraised(InvItem item) => CharacterInventoryService.IsAppraised(item);
     internal bool IsDualWieldOffHand(GameSession session, int grid) => _inventory.IsDualWieldOffHand(session, grid);
     public Task EquipAsync(GameSession session, EquipItemOprReq req) => _inventory.EquipAsync(session, req);
-    internal int StageEquipmentPlan(DBEquipInfo state, List<InvItem> stagedItems, int index, RoleProgress progress, bool replaceCurrent = false) =>
-        _inventory.StageEquipmentPlan(state, stagedItems, index, progress, replaceCurrent);
+    internal int StageEquipmentPlan(DBEquipInfo state, List<InvItem> stagedItems, int index, RoleProgress progress, int sex,
+        bool replaceCurrent = false) => _inventory.StageEquipmentPlan(state, stagedItems, index, progress, sex, replaceCurrent);
     internal Task SyncEquipmentAsync(GameSession session) => _inventory.SyncEquipmentAsync(session);
     public Task SwitchEquipmentPlanAsync(GameSession session, EquipSwitchPlanReq req) => _inventory.SwitchEquipmentPlanAsync(session, req);
     public Task RenameEquipmentPlanAsync(GameSession session, EquipChangePlanNameReq req) => _inventory.RenameEquipmentPlanAsync(session, req);
@@ -284,7 +327,7 @@ public sealed partial class CharacterService(RoleStore roles, ItemStore itemStor
     internal bool IsEquipment(int entry) => _inventory.IsEquipment(entry);
     internal Dictionary<int, long>? RollAttrs(int entry) => _inventory.RollAttrs(entry);
     internal long AcquireExpiry(int entry) => _inventory.AcquireExpiry(entry);
-    internal void MigrateCardPackItems(GameSession session) => _inventory.MigrateCardPackItems(session);
+    internal void MigrateBagPacks(GameSession session) => _inventory.MigrateBagPacks(session);
     internal void LoadEquipmentPlans(GameSession session) => _inventory.LoadEquipmentPlans(session);
     internal static bool PruneEquipmentPlans(GameSession session) => CharacterInventoryService.PruneEquipmentPlans(session);
     internal static IEnumerable<InvItem> Equipped(GameSession session) => CharacterInventoryService.Equipped(session);

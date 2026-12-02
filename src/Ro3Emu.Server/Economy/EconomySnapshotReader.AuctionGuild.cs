@@ -150,7 +150,7 @@ public static partial class EconomySnapshotReader
                             Fields(state, "Id Name Announce Notice CreateTime Status HelperDeadlineMs FoundingItem FoundingCount Level "
                                 + "Background Icon AutoAccept AutoCreateHelper JoinLevelLimit Money Contribute Materials Reputation AuctionMaterials "
                                 + "LastChangeNameTime LastChangeNoticeTime LastRecruitMs HistoryNames Members Applications HelperApplies Rights "
-                                + "Buildings BuildingEndTimes CurActivity LastWeekActivity ActivityWeek LeagueElites LeagueEliteVersion UnlockedHeadIcons "
+                                + "Buildings BuildingEndTimes TechLevels TechSeason CurActivity LastWeekActivity ActivityWeek LeagueElites LeagueEliteVersion UnlockedHeadIcons "
                                 + "ShopCommodityBuys ShopCommodityWeek NextBroadEmailMs BroadEmailCount BroadEmailDay ImpeachOwner ImpeachEndMs "
                                 + "ImpeachNeed ImpeachResponders NextImpeachMs MergeInvites PendingMergeGuildId MergeAbsorbs MergeAtSec "
                                 + "MergeMemberIds MergeCooldownSec WartimeItems WartimeStocked WartimeSlots WartimePrepay");
@@ -191,7 +191,7 @@ public static partial class EconomySnapshotReader
                             Fields(state, "Id Name Announce Notice CreateTime Status HelperDeadlineMs FoundingItem FoundingCount Level "
                                 + "Background Icon AutoAccept AutoCreateHelper JoinLevelLimit Money Contribute Materials Reputation AuctionMaterials "
                                 + "LastChangeNameTime LastChangeNoticeTime LastRecruitMs HistoryNames Members Applications HelperApplies Rights "
-                                + "Buildings BuildingEndTimes CurActivity LastWeekActivity ActivityWeek LeagueElites LeagueEliteVersion UnlockedHeadIcons "
+                                + "Buildings BuildingEndTimes TechLevels TechSeason CurActivity LastWeekActivity ActivityWeek LeagueElites LeagueEliteVersion UnlockedHeadIcons "
                                 + "ShopCommodityBuys ShopCommodityWeek NextBroadEmailMs BroadEmailCount BroadEmailDay ImpeachOwner ImpeachEndMs "
                                 + "ImpeachNeed ImpeachResponders NextImpeachMs MergeInvites PendingMergeGuildId MergeAbsorbs MergeAtSec "
                                 + "MergeMemberIds MergeCooldownSec WartimeItems WartimeStocked WartimeSlots WartimePrepay");
@@ -294,7 +294,7 @@ public static partial class EconomySnapshotReader
             }
             if (!Scoped && Has("guild_caravan_version")) ScanIntegerKeys("guild_caravan_version", "guild_id");
             ScanJsonEvidence("guild_campfire", "guild_id", "state", (key, root) =>
-                Fields(root, "Day Exp Seeds FuelCount DrawnStages BossDead FruitKills PrizeStages"), GuildScope);
+                Fields(root, "Day Exp Seeds FuelCount DrawnStages BossDead FruitKills PrizeStages Blessings Delivered"), GuildScope);
             ScanJsonEvidence("guild_challenge", "guild_id", "state", (key, root) =>
                 Fields(root, "Season Cycle Activated Unlocked LastUnlocked PassedDifficulty Difficulty Stage Selected Complete Progress BestTimeMs AuctionEntries"),
                 GuildScope);

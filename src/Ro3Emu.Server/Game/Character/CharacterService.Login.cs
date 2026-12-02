@@ -46,10 +46,11 @@ public sealed partial class CharacterService
         session.Profile.StatPlans = new StatPlanState(roles.LoadStatPlans(role.Id));
         LoadStatPlans(session);
         MigrateEquipmentInstances(session);
-        MigrateCardPackItems(session);
+        MigrateBagPacks(session);
         MigrateAcquireTimeBoundItems(session);
         session.Profile.EquipLevels = roles.LoadEquipLevels(role.Id) is { } levels ? System.Text.Json.JsonSerializer.Deserialize<EquipLevels>(levels) ?? new() : new();
         LoadEquipmentPlans(session);
+        UnequipUnwearable(session);
         session.Profile.AutoDecompose = roles.LoadAutoDecompose(role.Id) is { } setting ? AutoDecomposeSetting.Parser.ParseFrom(setting) : new();
         session.Synced.Clear();
         session.SyncedPacked.Clear();
@@ -102,7 +103,88 @@ public sealed partial class CharacterService
             foreach (var (entry, count) in gained) foreach (var handler in ItemGained.Handlers) handler(session, entry, count);
             Refresh(session);
         }
+        await MigrateBlueCardPlaceholdersAsync(session);
     }
+
+    /// <summary>
+    /// (inferred) Characters that claimed BattlePass level 27 before AwardService replaced placeholder 1255010
+    /// ("Blue Cards") keep an unusable, undiscardable item in inventory. Swap every stack for rolled Blue Cards from
+    /// DropGroupConfig 203000 at login, before 5009 bag sync and 5057 card library reconciliation.
+    /// </summary>
+    private async Task MigrateBlueCardPlaceholdersAsync(GameSession session)
+    {
+        if (session.Role is not { } role || session.Progress is not { } progress) return;
+        var placeholders = session.Items.Where(i => i.Entry == AwardService.BlueCardPlaceholderItemId && i.Stack > 0).ToList();
+        if (placeholders.Count == 0) return;
+        int total = checked((int)placeholders.Sum(i => (long)i.Stack));
+        if (!new AwardService(data).TryRollBlueCards(progress, total, out var rolled)) return;
+
+        var before = session.Items.Select(i => i.Clone()).ToList();
+        var staged = session.Items.Where(i => i.Entry != AwardService.BlueCardPlaceholderItemId || i.Stack <= 0)
+            .Select(i => i.Clone()).ToList();
+        var gained = new List<(int Entry, int Count)>();
+        var original = session.Items;
+        session.Items = staged;
+        try
+        {
+            foreach (var grant in rolled)
+            {
+                AddItemCore(session, grant.Entry, grant.Count, out bool currency, persist: false, notifyItemGained: false, bind: grant.BindType);
+                if (!currency) gained.Add((grant.Entry, grant.Count));
+            }
+        }
+        finally { session.Items = original; }
+
+        var tx = roles.NewTransaction();
+        int receipt = tx.ItemDelta(role.Id, before, staged);
+        tx.WithEconomy(FamilyEconomy(session, BlueCardMigrationEconomyKind,
+            [(AwardService.BlueCardPlaceholderItemId, total)], gained,
+            new { Operation = "blue-card-migration", Replaced = total, Grants = gained }));
+        await roles.CommitAsync(tx, "character/blue-card-migration", receipts =>
+        {
+            var guids = (long[])receipts[receipt]!;
+            for (int i = 0; i < staged.Count; i++) staged[i].Guid = guids[i];
+            session.Items = staged;
+        });
+        foreach (var (entry, count) in gained) foreach (var handler in ItemGained.Handlers) handler(session, entry, count);
+    }
+
+    /// <summary>
+    /// Worn gear the role may not wear (CharacterInventoryService.WearError: level, class, sex), put on before the server
+    /// checked it or by a job change since, goes to the bag at login, even past its capacity rather than lost; the current
+    /// plan forgets it, the other plans keep it and 31413 refuses them until the role qualifies (owner, 27 Nov 2026).
+    /// </summary>
+    private void UnequipUnwearable(GameSession session)
+    {
+        if (session.Role is not { } role) return;
+        var off = session.Items.Where(i => i.Grid > 0 && i.Pack == 2 && IsEquipment(i.Entry))
+            .Select(i => (Item: i, Error: _inventory.WearError(i.Entry, session.Progress!, role.Sex)))
+            .Where(x => x.Error != 0).ToList();
+        if (off.Count == 0) return;
+        long sort = session.Items.Where(i => i.Grid == 0 && i.Pack == 2).Select(i => i.Sort).DefaultIfEmpty().Max();
+        var moved = new Dictionary<long, InvItem>();
+        var plans = session.Profile.EquipmentPlans.Clone();
+        var current = plans.EquipPlans[plans.CurrentEquipPlan];
+        var builder = roles.NewTransaction();
+        foreach (var (worn, error) in off)
+        {
+            var item = worn.Clone();
+            // Every grid holding it: a two-handed weapon is in both weapon grids of the plan.
+            foreach (int grid in current.ItemsEquipGrid.Where(g => g.Value == worn.Guid).Select(g => g.Key).ToArray()) current.ItemsEquipGrid.Remove(grid);
+            item.Grid = 0;
+            item.Sort = ++sort;
+            moved[item.Guid] = item;
+            builder.ItemUpdate(item);
+            LogUnwearableMoved(log, role.Name, worn.Guid, worn.Entry, worn.Grid, error);
+        }
+        roles.SaveEquipPlans(role.Id, plans.ToByteArray(), builder);
+        roles.Commit(builder, "character/unequip-unwearable");
+        session.Items = [.. session.Items.Select(i => moved.GetValueOrDefault(i.Guid, i))];
+        session.Profile.EquipmentPlans = plans;
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "{Name} cannot wear {Item} ({Entry}) in grid {Grid}: {Error}; moved to the bag")]
+    private static partial void LogUnwearableMoved(ILogger logger, string name, long item, int entry, int grid, int error);
 
     /// <summary>
     /// (inferred) Legacy gear was always advertised as appraised and could share a stack/roll. Preserve its flag,
@@ -175,6 +257,7 @@ public sealed partial class CharacterService
         await SendStatPlanAsync(session);
         var bag = BuildItems(session);
         if (bag.PackInfo.Count == 0) log.LogWarning("{Name} has an empty bag; the client may not build it", session.Role!.Name);
+        KillBags?.Sent(session); // the login sends the whole bag
         await SyncAsync(session, ItemsSync, bag);
         if (CareerPackCapacity(session) is var cartSize and > 0)
         {

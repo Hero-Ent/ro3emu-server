@@ -33,6 +33,10 @@ public sealed class BossNormalAttacks(GameData data)
         [5020006] = 5204501, [5020007] = 5204601, [5020008] = 5215401, [5020009] = 5204901, [5020010] = 5204701,
         [5020011] = 5207001, [5020012] = 5204801, [5020013] = 5209101, [5020014] = 5212101, [5020015] = 5210501,
         [5020016] = 5210301, [5020017] = 5213301,
+        // (inferred) The treasure hunt guardians (TreasureHuntMonsterRewardConfig) run server-only AI scripts
+        // ("TreasureHunt1", "TreasureHunt2") and list no skills; they wear Phreeoni's and Drake's UnitConfig models
+        // (33011, 33008), so they swing those MVPs' normal attacks.
+        [80000001] = 5204801, [80000002] = 5215401,
     }.Concat(RiftBossNormalAttacks()).ToDictionary();
 
     /// <summary>
@@ -134,7 +138,10 @@ public sealed class BossNormalAttacks(GameData data)
         var script = AiScriptAttacks.Where(s => ai.StartsWith(s.Key, StringComparison.OrdinalIgnoreCase) && Variant.IsMatch(ai[s.Key.Length..]))
             .OrderByDescending(s => s.Key.Length).FirstOrDefault();
         if (script.Value != 0) return script.Value;
-        return index.ByMvpAi.GetValueOrDefault(ai);
+        if (index.ByMvpAi.TryGetValue(ai, out long mvp)) return mvp;
+        // Pet Tower bosses run the MVP scripts without "MVP" ("Angeling", "orkhero") or with "PT" ("OrcLordPT"), as
+        // BossSkillSets.Candidates reads them: the Pet Tower Orc Lord 24000109 swings the field Orc Lord's 5204501.
+        return index.ByMvpAi.GetValueOrDefault((ai.EndsWith("PT", StringComparison.Ordinal) ? ai[..^2] : ai) + "MVP");
     }
 
     private Index Build()

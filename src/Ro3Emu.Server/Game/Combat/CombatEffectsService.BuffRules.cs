@@ -160,7 +160,8 @@ public sealed partial class CombatEffectsService
         var defender = MonsterFighter(m);
         long amount = PeriodicAmount(attacker, defender, rule, buff.PileCount);
         long before = m.Hp;
-        m.Hp = Math.Max(0, before - amount);
+        amount = m.Wound(amount);
+        if (amount == 0 && m.Invulnerable) return; // a protected unit: no tick to show
         bool lethal = m.Hp == 0; // reserved before the awaited settlement, like a skill hit
         try
         {
@@ -185,7 +186,7 @@ public sealed partial class CombatEffectsService
             await FightingAsync(m);
             if (m.Hp > 0)
             {
-                if (Current()) _monsters.Engage(m, s);
+                if (Current()) _monsters.AddHatred(m, s, amount);
                 return;
             }
             if (!lethal) return;

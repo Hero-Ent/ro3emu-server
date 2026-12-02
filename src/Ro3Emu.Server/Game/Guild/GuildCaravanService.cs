@@ -512,7 +512,11 @@ public sealed partial class GuildCaravanService(GameData data, GuildStore guilds
             && guild.Members.ContainsKey(role.Id)).ToArray())
         {
             if (Guild(peer)?.Id != guild.Id) continue;
-            var state = await EnsureAsync(peer, guild);
+            // A member who may not run the caravan (Eligible) or whose day did not roll has no panel to update; its
+            // refusal ended the departing player's request and dropped their connection.
+            State state;
+            try { state = await EnsureAsync(peer, guild); }
+            catch (CaravanMembershipChangedException) { continue; }
             await ShowCoreAsync(peer, state);
         }
     }
@@ -725,10 +729,8 @@ public sealed partial class GuildCaravanService(GameData data, GuildStore guilds
         Copy(next, state);
         var notify = new GetRewardNotify { TargetUid = s.Role!.Id };
         foreach (var grant in plan.Grants.Where(g => g.Entry is not (100 or 101)))
-        {
             notify.Rewards.Add(new ItemBaseInfo { ItemEntry = grant.Entry, Stack = grant.Count });
-            notify.RewardType.Add(1);
-        }
+        if (notify.Rewards.Count > 0) notify.RewardType.Add(1);
         if (!deferResourceRefresh && !guildBooked && (funds > 0 || contribute > 0))
             await _guildService.RefreshCaravanResourcesAsync(guildId);
         return notify;

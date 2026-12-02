@@ -70,6 +70,8 @@ public readonly partial record struct PublicParams(IReadOnlyDictionary<string, J
     [ConfigConstant("BubbleTime")] public partial long? BubbleTime { get; }
     [ConfigConstant("CampFireHenshinSkill")] public partial long? CampFireHenshinSkill { get; }
     [ConfigConstant("CampFireHenshinTimeout")] public partial long? CampFireHenshinTimeout { get; }
+    [ConfigConstant("CampfireBubbleRewardLimit")] public partial long? CampfireBubbleRewardLimit { get; }
+    [ConfigConstant("CampfireFireBossStage")] public partial long? CampfireFireBossStage { get; }
     [ConfigConstant("CampfireMaxSeedNum")] public partial long? CampfireMaxSeedNum { get; }
     [ConfigConstant("CampfireMonsterLimit")] public partial long? CampfireMonsterLimit { get; }
     [ConfigConstant("ChickenBagLimit")] public partial long? ChickenBagLimit { get; }
@@ -120,6 +122,10 @@ public readonly partial record struct PublicParams(IReadOnlyDictionary<string, J
     [ConfigConstant("GuildAuctionTime")] public partial long? GuildAuctionTime { get; }
     [ConfigConstant("GuildChallengeSet")] public partial long[]? GuildChallengeSet { get; }
     [ConfigConstant("GuildLeagueMaxPlayerNumber")] public partial long[]? GuildLeagueMaxPlayerNumber { get; }
+    [ConfigConstant("HateClearDistance")] public partial long? HateClearDistance { get; }
+    [ConfigConstant("HateClearTime")] public partial long? HateClearTime { get; }
+    [ConfigConstant("HatredExceedValue")] public partial long? HatredExceedValue { get; }
+    [ConfigConstant("HealthHatredScale")] public partial long? HealthHatredScale { get; }
     [ConfigConstant("HeroSpiritItemExp")] public partial long? HeroSpiritItemExp { get; }
     [ConfigConstant("HeroSpiritItemId")] public partial long? HeroSpiritItemId { get; }
     [ConfigConstant("ImmuneDeadConfirmTimeMs")] public partial long? ImmuneDeadConfirmTimeMs { get; }
@@ -163,6 +169,11 @@ public readonly partial record struct PublicParams(IReadOnlyDictionary<string, J
     [ConfigConstant("PersonalSignatureLimit")] public partial long? PersonalSignatureLimit { get; }
     [ConfigConstant("PersonalTemplateLimit")] public partial long? PersonalTemplateLimit { get; }
     [ConfigConstant("PetAssistFieldNum")] public partial long? PetAssistFieldNum { get; }
+    /// <summary>[[attribute, value]]: the faction bonus of deployed pets (PetCampRules).</summary>
+    [ConfigConstant("PetCampDestinyAttribute")] public partial long[][]? PetCampDestinyAttribute { get; }
+    /// <summary>Lineup power added while a camp is active (UI_Sys_PetPanelModel.CalculateTotalPower).</summary>
+    [ConfigConstant("PetCampFightingCapacity")] public partial long? PetCampFightingCapacity { get; }
+    [ConfigConstant("PetCampLimitNum")] public partial long? PetCampLimitNum { get; }
     [ConfigConstant("PetFightFieldNum")] public partial long? PetFightFieldNum { get; }
     [ConfigConstant("PetIncubationAccelerate")] public partial long? PetIncubationAccelerate { get; }
     [ConfigConstant("PetIncubationAccelerateItemId")] public partial long? PetIncubationAccelerateItemId { get; }
@@ -274,6 +285,7 @@ public readonly partial record struct PublicParams(IReadOnlyDictionary<string, J
     [ConfigConstant("VariableChantPerParamA")] public partial long? VariableChantPerParamA { get; }
     [ConfigConstant("VariableChantPerParamB")] public partial long? VariableChantPerParamB { get; }
     [ConfigConstant("VariableChantPerParamC")] public partial long? VariableChantPerParamC { get; }
+    [ConfigConstant("VoiceDurationLimit")] public partial long? VoiceDurationLimit { get; }
     [ConfigConstant("VitalityExtraLimit")] public partial long? VitalityExtraLimit { get; }
     [ConfigConstant("VitalityInitCount")] public partial long? VitalityInitCount { get; }
     [ConfigConstant("WorldAuctionEnd")] public partial long? WorldAuctionEnd { get; }

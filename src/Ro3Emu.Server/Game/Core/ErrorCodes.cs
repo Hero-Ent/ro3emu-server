@@ -143,6 +143,7 @@ public static class ErrorCodes
     public const int LevelTooLow = 31016;       // UIWords 31016: the title rank's level requirement (inferred code)
     public const int SkillPrerequisite = 333;   // "The level of prerequisite skill is too low"
     public const int SkillNotInTree = 341;      // "This skill is not in the skill tree ..."
+    public const int BuildNotOfJob = 337;       // "This build does not belong to the selected job."
 
     // Season talent (ErrorCodeConfig / Localization_en)
     public const int TalentInvalid = 6258;      // "Invalid talent"
@@ -166,6 +167,9 @@ public static class ErrorCodes
     public const int AppraiseParameter = 651;   // "Equipment Appraisal"
     public const int EquipNotAppraised = 653;   // "Equipment has not been appraised"
     public const int EquipSlot = 654;           // "Incorrect equipment slot"
+    public const int EquipJob = 655;            // "Incorrect equipment class"
+    public const int EquipSex = 656;            // "Incorrect equipment gender"
+    public const int EquipLevel = 657;          // "Wrong Level"
     public const int NotEquipment = 659;        // "This item is not equipment"
     public const int EquipNotInBag = 660;       // "The equipment is not in your Backpack"
     public const int CraftParameter = 661;
@@ -238,6 +242,9 @@ public static class ErrorCodes
     // War machines: 530 "Cannot place this here." (enum_ErrorCode.ERR_GuildAttackCityBuildError, LC_GVGBuildCannon.Build),
     // 535 "Not enough guild supplies" (an empty war warehouse, inferred).
     public const int GuildCannonPlace = 530, GuildSupplies = 535;
+    // Guild War Technology: 541 "Guild Technology has reached Max level.", 542 "Guild Technology does not meet the
+    // Requirement to level up:" (GuildTechService).
+    public const int GuildTechMax = 541, GuildTechLocked = 542;
     // Guild League (ErrorCodeConfig 516-524).
     public const int LeagueClosed = 516, LeagueTemporary = 517, LeagueElite = 518, LeagueMainFull = 523;
     // Elite roster (ErrorCodeConfig 10046-10048, 10059): not a member, the roster changed meanwhile, position too low,

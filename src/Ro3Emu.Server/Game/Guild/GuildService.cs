@@ -1,6 +1,7 @@
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using System.Globalization;
 using Google.Protobuf;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Options;
@@ -176,6 +177,8 @@ public sealed partial class GuildService(GameData data, GuildStore store, RoleSt
     internal GameSession? Online(long id) => sessions.ByRole(id);
     internal GuildStore.State? Own(GameSession session) => session.Role == null ? null : store.ForRole(session.Role.Id);
 
+    internal const string GuildOverheadEnableCommand = "guildoverhead on";
+
     private async Task LoginCoreAsync(GameSession session)
     {
         HookDeposits();
@@ -185,6 +188,8 @@ public sealed partial class GuildService(GameData data, GuildStore store, RoleSt
         var personal = Personal(session.Role!.Id);
         await SavePersonalAsync(session, guild == null ? WithoutGuild(personal) : RoleInfo(guild, guild.Members[session.Role.Id], personal));
         await SyncRole(session);
+        if (options.Value.GuildOverheadAllMaps)
+            await session.SendGameRawAsync(GmCommands.ClientDiagnosticsMsg, Encoding.UTF8.GetBytes(GuildOverheadEnableCommand));
         if (guild != null)
         {
             await SendFull(session, guild, false);
@@ -199,10 +204,17 @@ public sealed partial class GuildService(GameData data, GuildStore store, RoleSt
         if (!online && session.Role != null && Online(session.Role.Id) is { } current && current != session) return;
         var guild = Own(session);
         if (guild == null || !guild.Members.TryGetValue(session.Role!.Id, out var member)) return;
-        member.Level = session.Progress?.Level ?? member.Level;
-        member.Career = session.Progress?.Career ?? member.Career;
-        member.OfflineTime = online ? -1 : NowSec();
-        await SaveGuildAsync(guild);
+        int level = session.Progress?.Level ?? member.Level, career = session.Progress?.Career ?? member.Career;
+        long offline = online ? -1 : NowSec();
+        // Every scene load of an online member lands here (login, map change, dungeon entry) and holds the whole guild's
+        // scope: write the roster only when it changes, not on each load of a member already shown online at that level.
+        if (member.Level != level || member.Career != career || member.OfflineTime != offline)
+        {
+            member.Level = level;
+            member.Career = career;
+            member.OfflineTime = offline;
+            await SaveGuildAsync(guild);
+        }
         await PushMember(guild, member, GuildMemberInfoChangeNtf.Types.ChangeType.Update, online ? 0 : member.RoleId);
     }
 
@@ -562,25 +574,27 @@ public sealed partial class GuildService(GameData data, GuildStore store, RoleSt
         var list = store.List().Where(g => g.Status == (int)GuildStatus.Normal)
             .Where(g => req.SearchName.Length == 0 || g.Name.Contains(req.SearchName, StringComparison.OrdinalIgnoreCase))
             .Where(g => !req.IsCanJoin || g.Members.Count < MaxMembers(g)).Where(g => g.Id > req.LastGuildShortId).ToList();
-        // The bridge omits empty repeated messages; the success DAL ipairs(guilds) cannot parse an empty list.
-        // (inferred) A no-match refusal is safer than reporting a false success with an absent list.
         var resp = new GuildRecommendListResp
         {
-            Result = list.Count == 0 ? ErrorCodes.GuildMissing : 0,
+            Result = EmptyListResult(list.Count, req.SearchName),
             SearchName = req.SearchName, TotalGuildCount = list.Count
         };
         resp.Guilds.AddRange(list.Take(Math.Clamp(req.Count, 1, 100)).Select(g => Snapshot(g, s.Role?.Id ?? 0)));
         return s.SendGameAsync(Recommend, resp);
     }
 
+    /// <summary>A browsed empty list (the Join and Response tabs ask as they open) succeeds empty, like AuctionService's self
+    /// list, instead of 464 "This guild no longer exists"; a search with no match keeps 464 (inferred).</summary>
+    private static int EmptyListResult(int count, string searchName) =>
+        count > 0 || searchName.Length == 0 ? 0 : ErrorCodes.GuildMissing;
+
     private Task HelperListCoreAsync(GameSession s, GuildCreateHelperListReq req)
     {
         var guilds = store.List().Where(g => g.Status == (int)GuildStatus.PreCreate && g.HelperDeadlineMs > NowMs()
             && (req.SearchName.Length == 0 || g.Name.Contains(req.SearchName, StringComparison.OrdinalIgnoreCase))).ToArray();
-        // Empty repeated fields decode as nil in this bridge; the DAL calls ipairs without a guard.
         var rsp = new GuildCreateHelperListResp
         {
-            Result = guilds.Length == 0 ? ErrorCodes.GuildMissing : 0,
+            Result = EmptyListResult(guilds.Length, req.SearchName),
             SearchName = req.SearchName
         };
         rsp.Data.AddRange(guilds.Select(g => new GuildCreateHelperListResp.Types.GuildHelperInfo
@@ -1219,17 +1233,28 @@ public sealed partial class GuildService(GameData data, GuildStore store, RoleSt
 
     /// <summary>Persisted end times finish on login, heartbeat or next guild operation; restart does not lose progress.</summary>
     private long? _lastReconcileMs;
+    private bool _reconciling;
+    private const long ReconcileEveryMs = 5000;
 
-    /// <summary>The heartbeat trigger of <see cref="ReconcileAsync"/>, at most once per second realm-wide: every
-    /// player's ping ran the full scan of every guild (100 scans a second at 500 players).</summary>
+    /// <summary>The heartbeat trigger of <see cref="ReconcileAsync"/>, detached and at most every 5 seconds realm-wide:
+    /// every player's ping used to run the full scan of every guild (100 scans a second at 500 players).</summary>
     public Task ReconcileOnHeartbeatAsync()
     {
+        if (_reconciling || loop.Phase != GameLoopPhase.Accepting) return Task.CompletedTask;
         long nowMs = NowMs();
         // Null until the first heartbeat: the long.MinValue it used to start from overflowed nowMs - last into a
         // negative number, so the throttle skipped every heartbeat and finished buildings waited for a guild operation.
-        if (_lastReconcileMs is { } last && nowMs - last is >= 0 and < 1000) return Task.CompletedTask;
+        if (_lastReconcileMs is { } last && nowMs - last is >= 0 and < ReconcileEveryMs) return Task.CompletedTask;
         _lastReconcileMs = nowMs;
-        return ReconcileAsync();
+        // Detached: the maintenance reserves every guild and every member's role at once, so the heartbeat that
+        // triggered it waited for all of them; every 5 s is soon enough for applications, helpers and buildings.
+        loop.TrackRuntimeDetached("guild reconcile", async () =>
+        {
+            _reconciling = true;
+            try { await ReconcileAsync(); }
+            finally { _reconciling = false; }
+        });
+        return Task.CompletedTask;
     }
 
     /// <summary>Realm-wide guild maintenance: expired applications/helpers, finished buildings.</summary>

@@ -74,21 +74,25 @@ public class DataExportTests
     [InlineData("return { x = loadfile('nope.lua') }")]
     [InlineData("return { x = package.loadlib('kernel32.dll', 'Beep') }")]
     [InlineData("return { x = debug.getinfo(1) }")]
+    [InlineData("return { x = require('os').execute('echo hi') }")]
+    [InlineData("return { x = require('io').popen('echo hi') }")]
+    [InlineData("return { x = package.loaded.os.execute('echo hi') }")]
+    [InlineData("return { x = package.loaded.io.open('nope', 'r') }")]
+    [InlineData("return { x = package.loaded.debug.getinfo(1) }")]
+    [InlineData("return { x = load('return 1')() }")]
+    [InlineData("return { x = string.dump(print) }")]
+    [InlineData("return { x = package.searchpath('a', 'C:/?.lua') }")]
+    [InlineData("return { x = collectgarbage('count') }")]
+    [InlineData("return { x = coroutine.create(print) }")]
+    [InlineData("return { x = MODULES.evil }")]
+    [InlineData("return { x = export('nope.luac') }")]
     public void LuaSandboxBlocksDangerousGlobalsDuringConfigExport(string maliciousLua)
     {
         var dir = Directory.CreateTempSubdirectory("ro3emu-sandbox-");
         try
         {
             string chunkPath = Path.Combine(dir.FullName, "Evil.luac");
-            using (var lua = new KeraLua.Lua())
-            {
-                lua.OpenLibs();
-                lua.PushString(maliciousLua);
-                lua.SetGlobal("SOURCE");
-                lua.PushString(chunkPath);
-                lua.SetGlobal("OUT");
-                Assert.False(lua.DoString("local f = assert(io.open(OUT, 'wb')); f:write(string.dump(assert(load(SOURCE)))); f:close()"));
-            }
+            DumpChunk(maliciousLua, chunkPath);
 
             using var exporter = new LuaConfigExporter(dir.FullName);
             bool ok = exporter.TryExport(chunkPath, out _, out string error);
@@ -96,6 +100,92 @@ public class DataExportTests
             Assert.NotEmpty(error);
         }
         finally { dir.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData("os.execute('echo hi')")]
+    [InlineData("io.open(MARKER, 'w')")]
+    [InlineData("io.popen('echo hi')")]
+    [InlineData("loadfile('nope.lua')")]
+    [InlineData("dofile('nope.lua')")]
+    [InlineData("package.loadlib('kernel32.dll', 'Beep')")]
+    [InlineData("debug.getinfo(1)")]
+    [InlineData("require('os').execute('echo hi')")]
+    [InlineData("package.loaded.io.open(MARKER, 'w')")]
+    [InlineData("load('return 1')()")]
+    [InlineData("string.dump(print)")]
+    [InlineData("package.searchpath('a', 'C:/?.lua')")]
+    [InlineData("run('nope.luac')")]
+    [InlineData("_G.run('nope.luac')")]
+    [InlineData("rows()")]
+    public void LuaSandboxBlocksDangerousGlobalsDuringMessageTableExport(string maliciousLua)
+    {
+        var dir = Directory.CreateTempSubdirectory("ro3emu-sandbox-msg-");
+        try
+        {
+            string marker = Path.Combine(dir.FullName, "written.txt").Replace('\\', '/');
+            string network = Directory.CreateDirectory(Path.Combine(dir.FullName, "Network")).FullName;
+            DumpChunk($"local MARKER = '{marker}'\n{maliciousLua}",
+                Path.Combine(network, MsgTableExporter.Modules[0] + ".luac"));
+
+            Assert.Throws<InvalidDataException>(() => MsgTableExporter.Read(dir.FullName));
+            Assert.False(File.Exists(marker));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public void AModuleFileNameIsNeverRunAsLua()
+    {
+        var dir = Directory.CreateTempSubdirectory("ro3emu-sandbox-name-");
+        string marker = Path.Combine(Environment.CurrentDirectory, "ro3emu-name-injection.txt");
+        try
+        {
+            File.Delete(marker);
+            // Legal on Windows and Linux; spliced into Lua source it would close the path string and open a file.
+            File.WriteAllBytes(Path.Combine(dir.FullName, "x]==],[1]=io.open('ro3emu-name-injection.txt','w'),[2]=[==[.luac"), []);
+            string chunkPath = Path.Combine(dir.FullName, "Plain.luac");
+            DumpChunk("return { [1] = { name = 'plain' } }", chunkPath);
+
+            using var exporter = new LuaConfigExporter(dir.FullName);
+            Assert.True(exporter.TryExport(chunkPath, out _, out string error), error);
+            Assert.False(File.Exists(marker));
+        }
+        finally
+        {
+            File.Delete(marker);
+            dir.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void MessageTableExportStillReadsTheDefines()
+    {
+        var dir = Directory.CreateTempSubdirectory("ro3emu-msgtable-");
+        try
+        {
+            string network = Directory.CreateDirectory(Path.Combine(dir.FullName, "Network")).FullName;
+            DumpChunk("""
+                NW_Helper.ProtobufMap = NW_Helper.ProtobufMap or {}
+                NW_Helper.ProtobufMap[31102] = { msg_name = "UseSkill", msg_id = 31102, req_name = "UseSkillReq", res_name = "UseSkillRes" }
+                """, Path.Combine(network, MsgTableExporter.Modules[0] + ".luac"));
+
+            var row = Assert.Single(MsgTableExporter.Read(dir.FullName));
+            Assert.Equal(new MsgTableExporter.Row(31102, "UseSkill", "UseSkillReq", "UseSkillRes"), row);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    /// <summary>Compiles <paramref name="source"/> to Lua 5.4 bytecode at <paramref name="path"/>, as the client ships it.</summary>
+    private static void DumpChunk(string source, string path)
+    {
+        using var lua = new KeraLua.Lua();
+        lua.OpenLibs();
+        lua.PushString(source);
+        lua.SetGlobal("SOURCE");
+        lua.PushString(path);
+        lua.SetGlobal("OUT");
+        Assert.False(lua.DoString("local f = assert(io.open(OUT, 'wb')); f:write(string.dump(assert(load(SOURCE)))); f:close()"));
     }
 
     [Fact]
@@ -173,6 +263,63 @@ public class DataExportTests
             Assert.Equal((2, 2), (map.FromTables, map.Ours));
         }
         finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public void TraditionalChineseMapPairsTheClientsTaiwanTextsAndRecordsItsLanguage()
+    {
+        var dir = Directory.CreateTempSubdirectory("ro3emu-loc-tw-");
+        try
+        {
+            var zh = Path.Combine(dir.FullName, "zh.json");
+            var tw = Path.Combine(dir.FullName, "tw.json");
+            // 确定 has a Taiwan text, 取消 has none (empty), 英文 is only English in the Taiwan table, 无 is the same text.
+            File.WriteAllText(zh, """{"1":{"_kDes":"确定"},"2":{"_kDes":"取消"},"3":{"_kDes":"英文"},"4":{"_kDes":"无"}}""");
+            File.WriteAllText(tw, """{"1":{"_kDes":"確定"},"2":{"_kDes":" "},"3":{"_kDes":"English"},"4":{"_kDes":"无"}}""");
+            var map = new LocMapBuilder(LocMapBuilder.TraditionalChinese);
+            map.AddClientTables(zh, tw);
+            // A translation into Chinese is kept in this language (the English map drops it), one without the source's Chinese is not.
+            map.AddTranslations(["取消\t取消操作\nabc\t甲乙\n"]);
+            var outFile = Path.Combine(dir.FullName, "loc_en.tsv");
+            map.Write(outFile);
+            var lines = File.ReadAllLines(outFile);
+            Assert.StartsWith(ClientPatcher.GeneratedLocHeader, lines[0]);
+            // 无 maps to itself: without the line Ro3Loc would take the English of its embedded map.
+            Assert.Equal(["确定\t確定", "无\t无", "取消\t取消操作"], lines[1..]);
+            Assert.Equal(LocMapBuilder.TraditionalChinese, LocMapBuilder.LanguageOf(outFile));
+
+            var english = Path.Combine(dir.FullName, "english.tsv");
+            new LocMapBuilder().Write(english);
+            Assert.Equal(LocMapBuilder.English, LocMapBuilder.LanguageOf(english));
+            Assert.Equal(LocMapBuilder.English, LocMapBuilder.LanguageOf(Path.Combine(dir.FullName, "absent.tsv")));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData("en", "en")]
+    [InlineData("EN", "en")]
+    [InlineData("zh-tw", "zh-TW")]
+    [InlineData("zh-TW", "zh-TW")]
+    [InlineData("fr", null)]
+    [InlineData(null, null)]
+    public void OnlyEnglishAndTraditionalChineseAreSupportedLanguages(string? given, string? expected) =>
+        Assert.Equal(expected, LocMapBuilder.Supported(given));
+
+    [Fact]
+    public void EmbeddedTraditionalChineseTranslationsAreWellFormed()
+    {
+        var files = Flows.Translations(LocMapBuilder.TraditionalChinese);
+        Assert.NotEmpty(files);
+        var map = new LocMapBuilder(LocMapBuilder.TraditionalChinese);
+        map.AddTranslations(files);
+        Assert.True(map.Ours > 1500);
+        foreach (var line in files.SelectMany(f => f.Split('\n')).Where(l => l.Length > 0))
+        {
+            var columns = line.Split('\t');
+            Assert.True(columns.Length == 2 && columns[1].Length > 0, "two columns: " + line);
+            Assert.True(LocMapBuilder.HasCjk(columns[0]) && LocMapBuilder.HasCjk(columns[1]), "Chinese on both sides: " + line);
+        }
     }
 
     [Fact]

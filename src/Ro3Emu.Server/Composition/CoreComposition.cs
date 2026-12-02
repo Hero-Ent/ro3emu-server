@@ -44,12 +44,17 @@ internal static partial class CoreComposition
         services.AddSingleton<Diagnostics.RecentLogBuffer>();
         if (options.Feedback.ContextLines > 0)
             services.AddSingleton<ILoggerProvider>(sp => sp.GetRequiredService<Diagnostics.RecentLogBuffer>());
-        services.AddSingleton<GameLoop>();
+        // A stop waits for every online character's logout (Ro3Emu:ShutdownDrainSeconds); the host's own stop timeout
+        // leaves 30 seconds more for the database workers and the HTTP side after it.
+        var drain = TimeSpan.FromSeconds(options.ShutdownDrainSeconds);
+        services.AddSingleton(sp => ActivatorUtilities.CreateInstance<GameLoop>(sp).WithDrainBudget(drain));
+        services.Configure<HostOptions>(h => h.ShutdownTimeout = drain + TimeSpan.FromSeconds(30));
         services.AddSingleton<Deadlines>();
         // Startup initializers run persisted state loads and migrations before tickers, loop, and gates open.
         services.AddHostedService<RealmStartupService>();
         // Starts before the loop: by then the host has built every hosted service and, through them, every ticker.
         services.AddHostedService<GameLoopTickers>();
+        services.AddHostedService<Diagnostics.LoopProfileLog>();
         services.AddHostedService(sp => sp.GetRequiredService<GameLoop>());
         services.AddSingleton<AccountStore>();
         services.AddSingleton<RoleStore>();
@@ -172,10 +177,11 @@ internal static partial class CoreComposition
                 : Results.NotFound());
         // Public status for the launcher's online pill: only a count, never account or character names. Read from the
         // loop's census, so anyone polling it adds no work to the loop. Hero Saga: counts accounts in the game and in
-        // the launcher/login (micro sessions), not only characters in the world.
+        // the launcher/login (micro sessions), not only characters in the world; in-process players (SoloWorld) are not counted.
         app.MapGet("/ro3emu/status", (Diagnostics.SessionCensus census, Micro.MicroSessions micro) =>
         {
-            int total = census.Current.Accounts.Concat(micro.ActiveAccounts).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+            int total = census.Current.Accounts.Concat(micro.ActiveAccounts).Where(a => !AccountStore.IsBotAccount(a))
+                .Distinct(StringComparer.OrdinalIgnoreCase).Count();
             return Results.Json(new { online = true, players = total });
         });
         // Hero Saga: kick a player from the game server immediately (loopback only).
@@ -337,7 +343,13 @@ internal static partial class CoreComposition
     {
         if (testing.AlwaysOpen) LogAlwaysOpen(logger);
         if (testing.UnlimitedRewards) LogUnlimitedRewards(logger);
+        if (testing.WriterCommitDelayMs > 0) LogWriterCommitDelay(logger, testing.WriterCommitDelayMs);
+        if (testing.VerifyStatsCache) LogVerifyStatsCache(logger);
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "!!! Ro3Emu:Testing:VerifyStatsCache is ON: every reused stat sheet is " +
+        "rebuilt and compared, which costs a full build per use. TESTS ONLY; turn it off for a real realm.")]
+    private static partial void LogVerifyStatsCache(ILogger logger);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "!!! Ro3Emu:Testing:AlwaysOpen is ON: every To-Do activity is open at " +
         "any hour, its occurrence repeating all day. TEST AID, not original behaviour; turn it off for a real realm " +
@@ -348,6 +360,10 @@ internal static partial class CoreComposition
         "Vault and Dodo's Request reward counts never run out. TEST AID, not original behaviour; turn it off for a real realm " +
         "(docs/guide/hosting.md).")]
     private static partial void LogUnlimitedRewards(ILogger logger);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "!!! Ro3Emu:Testing:WriterCommitDelayMs is {DelayMs}: every database " +
+        "commit waits that long to emulate a slow disk. LOAD TESTS ONLY; set it to 0 for a real realm (docs/guide/hosting.md).")]
+    private static partial void LogWriterCommitDelay(ILogger logger, int delayMs);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "!!! Ro3Emu:RefuseUnknownAccounts is on but the web panel's sign-up is " +
         "off: no new account can be created. Turn on Ro3Emu:Panel:Enabled and Ro3Emu:Panel:Registration (docs/guide/hosting.md).")]
@@ -404,6 +420,7 @@ internal sealed class GameLoopTickers(IServiceProvider services) : IHostedServic
         Add<AdventureGroupService>();
         Add<GuildCaravanService>();
         Add<WildAfkService>();
+        Add<KillBagSync>(); // the held bag sync of kills, sent after a pause in the fight
         Add<MvpService>();
         Add<TerritoryWarsService>();
         Add<TerritoryEscortService>();

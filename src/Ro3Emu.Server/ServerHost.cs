@@ -29,6 +29,7 @@ public static class ServerHost
         TerritoryComposition.AddTerritory(builder.Services);
         SocialComposition.AddSocial(builder.Services, options);
         PanelComposition.AddPanel(builder.Services, options);
+        BotComposition.AddBots(builder.Services, options);
 
         var app = builder.Build();
         CoreComposition.WireCore(app, options, httpConnections);
@@ -99,6 +100,32 @@ public static class ServerHost
         {
             options.AllowInGameRegistration ??= false;
         }
+        if (options.MeditationRecoveryPercent is < 100 or > 1000)
+            throw new ArgumentOutOfRangeException(nameof(configuration), options.MeditationRecoveryPercent,
+                "Ro3Emu:MeditationRecoveryPercent must be from 100 (the original) to 1000.");
+        if (options.PetCampAttributes.Values.SelectMany(entries => entries.Values).Any(value => value is < 0 or > 10000))
+            throw new ArgumentOutOfRangeException(nameof(configuration), "Ro3Emu:PetCampAttributes takes 0 to 10000 (1/10000) per attribute.");
+        if (options.ShutdownDrainSeconds is < 5 or > 3600)
+            throw new ArgumentOutOfRangeException(nameof(configuration), options.ShutdownDrainSeconds,
+                "Ro3Emu:ShutdownDrainSeconds must be from 5 to 3600.");
+        if (options.LoopProfileLogMinutes is < 0 or > 1440)
+            throw new ArgumentOutOfRangeException(nameof(configuration), options.LoopProfileLogMinutes,
+                "Ro3Emu:LoopProfileLogMinutes must be from 0 (off) to 1440.");
+        if (options.KillBagSyncMs is < 0 or > 10000)
+            throw new ArgumentOutOfRangeException(nameof(configuration), options.KillBagSyncMs, "Ro3Emu:KillBagSyncMs must be from 0 to 10000.");
+        if (options.KillBagSyncMaxMs is < 0 or > 60000)
+            throw new ArgumentOutOfRangeException(nameof(configuration), options.KillBagSyncMaxMs, "Ro3Emu:KillBagSyncMaxMs must be from 0 to 60000.");
+        if (options.KillBagSyncMs > 0 && options.KillBagSyncMaxMs > 0 && options.KillBagSyncMaxMs < options.KillBagSyncMs)
+            throw new ArgumentOutOfRangeException(nameof(configuration), options.KillBagSyncMaxMs,
+                "Ro3Emu:KillBagSyncMaxMs must be at least Ro3Emu:KillBagSyncMs.");
+        if (options.SoloWorld.Bots is < 0 or > 5000)
+            throw new ArgumentOutOfRangeException(nameof(configuration), options.SoloWorld.Bots, "Ro3Emu:SoloWorld:Bots must be from 0 to 5000.");
+        if (options.SoloWorld.FieldShare is not (>= 0 and <= 1))
+            throw new ArgumentOutOfRangeException(nameof(configuration), options.SoloWorld.FieldShare, "Ro3Emu:SoloWorld:FieldShare must be from 0 to 1.");
+        if (options.SoloWorld.FarmMaxLevel is < 0 or > 999)
+            throw new ArgumentOutOfRangeException(nameof(configuration), options.SoloWorld.FarmMaxLevel, "Ro3Emu:SoloWorld:FarmMaxLevel must be from 0 to 999.");
+        if (options.ChatCooldowns.Any(c => c.Value is < 0 or > 3600))
+            throw new ArgumentOutOfRangeException(nameof(configuration), "Ro3Emu:ChatCooldowns takes 0 to 3600 seconds per channel.");
         // An empty GM list means everyone only on a server that only this machine reaches, and not on a host started
         // as Production on purpose (docs/guide/gm-access.md). Only an explicit environment counts: the host's own
         // default is also "Production", and tests and local play set none.

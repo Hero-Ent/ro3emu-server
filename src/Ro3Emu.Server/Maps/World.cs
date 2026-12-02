@@ -120,7 +120,8 @@ public sealed partial class World(IAoiSink sink, GameLoop loop, ILogger<World> l
             Map(unit.WorldScene).Add(unit);
             List<GameSession> near;
             lock (_sync) near = [.. NearLocked(unit.WorldScene, unit.X, unit.Z, LeaveRadius + SightBeyondView(unit))];
-            foreach (var player in near.Where(p => InRange(p, unit, ViewRadius)))
+            // A session without a client is no viewer: it would wake and draw monsters nobody sees (World.Observable).
+            foreach (var player in near.Where(p => p.ReceivesMessages && InRange(p, unit, ViewRadius)))
             {
                 unit.Viewers.Add(player);
                 player.VisibleUnits.Add(unit);
@@ -151,7 +152,7 @@ public sealed partial class World(IAoiSink sink, GameLoop loop, ILogger<World> l
             lock (_sync) everyone = _grids.TryGetValue(unit.WorldScene, out var grid) ? [.. grid.Values.SelectMany(list => list)] : [];
             foreach (var player in everyone)
             {
-                if (!unit.Viewers.Add(player)) continue;
+                if (!player.ReceivesMessages || !unit.Viewers.Add(player)) continue;
                 player.VisibleUnits.Add(unit);
                 await Safe(player, () => sink.UnitsChangedAsync(player, [unit], []));
                 entered.Add(player);
@@ -200,7 +201,7 @@ public sealed partial class World(IAoiSink sink, GameLoop loop, ILogger<World> l
             foreach (var player in candidates)
             {
                 bool visible = unit.Viewers.Contains(player);
-                if (!visible && InRange(player, unit, ViewRadius))
+                if (!visible && player.ReceivesMessages && InRange(player, unit, ViewRadius))
                 {
                     unit.Viewers.Add(player);
                     player.VisibleUnits.Add(unit);
@@ -265,7 +266,7 @@ public sealed partial class World(IAoiSink sink, GameLoop loop, ILogger<World> l
     /// <summary>Units the player should see from where it stands now, compared with what it shows.</summary>
     private async Task RefreshUnitsAsync(GameSession player, List<WorldUnit> entered)
     {
-        if (!_maps.TryGetValue(player.WorldScene, out var map)) return;
+        if (!player.ReceivesMessages || !_maps.TryGetValue(player.WorldScene, out var map)) return; // no viewer without a client
         var left = new List<long>();
         // Candidates: units near the player plus the ones it shows (they may have walked away).
         var candidates = map.Near(player.Position.X, player.Position.Z, LeaveRadius + map.FarSight).Concat(player.VisibleUnits).Concat(map.Far)
@@ -688,15 +689,26 @@ public sealed partial class World(IAoiSink sink, GameLoop loop, ILogger<World> l
     /// </summary>
     internal async Task<int> RebalanceAsync(Func<GameSession, bool> include)
     {
-        long[] scenes;
-        lock (_sync) scenes = [.. _grids.Keys.Order()];
+        // One pass over the players finds the viewers with a full view, by map; only those maps are held. Holding every
+        // map and walking every player for each one cost maps x players per tick (13x the time for 5x the players).
+        var candidates = new SortedDictionary<long, List<GameSession>>();
+        lock (_sync)
+            foreach (var (viewer, cell) in _cells)
+                if (Overfull(viewer, include))
+                {
+                    if (!candidates.TryGetValue(cell.Scene, out var viewers)) candidates[cell.Scene] = viewers = [];
+                    viewers.Add(viewer);
+                }
         int total = 0;
-        foreach (long scene in scenes) total += await RebalanceSceneAsync(scene, include);
+        foreach (var (scene, viewers) in candidates) total += await RebalanceSceneAsync(scene, viewers, include);
         return total;
     }
 
+    private static bool Overfull(GameSession viewer, Func<GameSession, bool> include) =>
+        viewer.ReceivesMessages && viewer.Visible.Count >= viewer.ViewLimit && include(viewer);
+
     /// <summary>One map's pass, under that map's dispatch only.</summary>
-    private async Task<int> RebalanceSceneAsync(long scene, Func<GameSession, bool> include)
+    private async Task<int> RebalanceSceneAsync(long scene, List<GameSession> viewers, Func<GameSession, bool> include)
     {
         var hold = await HoldSceneAsync(scene);
         try
@@ -704,11 +716,10 @@ public sealed partial class World(IAoiSink sink, GameLoop loop, ILogger<World> l
             List<(GameSession Viewer, GameSession Out, GameSession In)> swaps = [];
             lock (_sync)
             {
-                foreach (var (viewer, cell) in _cells)
-                {
-                    if (cell.Scene != scene || viewer.Visible.Count < viewer.ViewLimit || !include(viewer)) continue;
-                    RebalanceLocked(viewer, scene, swaps);
-                }
+                // Checked again under the hold: a viewer may have moved or seen others change while it was taken.
+                foreach (var viewer in viewers)
+                    if (_cells.TryGetValue(viewer, out var cell) && cell.Scene == scene && Overfull(viewer, include))
+                        RebalanceLocked(viewer, scene, swaps);
             }
             foreach (var (viewer, gone, came) in swaps)
             {
@@ -754,10 +765,11 @@ public sealed partial class World(IAoiSink sink, GameLoop loop, ILogger<World> l
         lock (_sync) return [.. session.Observers];
     }
 
-    /// <summary>Is any player on the runtime map (without copying the list, for the map tick).</summary>
+    /// <summary>Is any player with a client on the runtime map (without copying the list, for the map tick). Sessions without
+    /// one (in-process bots) do not count: a map with only them rests like an empty one, as their units have no viewer.</summary>
     public bool HasPlayers(long worldScene)
     {
-        lock (_sync) return _scenes.TryGetValue(worldScene, out var members) && members.Count != 0;
+        lock (_sync) return _scenes.TryGetValue(worldScene, out var members) && members.Exists(member => member.ReceivesMessages);
     }
 
     public IReadOnlyList<GameSession> PlayersIn(long sceneEntry)

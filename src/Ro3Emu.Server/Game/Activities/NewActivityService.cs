@@ -3,6 +3,7 @@ using Google.Protobuf;
 using Romsg;
 using Ro3Emu.Server.Accounts;
 using Ro3Emu.Server.Data;
+using Ro3Emu.Server.Data.Config;
 using Ro3Emu.Server.Economy;
 using Ro3Emu.Server.Game.Ownership;
 
@@ -148,6 +149,10 @@ public sealed partial class NewActivityService : Messaging.INpcInteractionHandle
         life.ExplorationNotes = NoteDrops;
         life.ProjectedRestrictions.Subscribe(NoteDrops.Remaining);
         character.StateChanged.Subscribe(QueueRefresh);
+        // ReconcileAsync converts what it owns: pass EXP and premium items, month card tokens, the daily activity points.
+        character.WatchStateEntries(() => BattlePassConfig.All(data).SelectMany(row => new[] { row.ExpCurrencyId, row.PremiumItemId })
+            .Concat(MonthCardConfig.All(data).Select(row => row.Item))
+            .Concat([PassExpCurrency, NovicePassExpCurrency, Liveness]));
         character.ProgressHandlers.Subscribe(s => { QueueRefresh(s); return Task.CompletedTask; });
         defense.Changed = s => { InvalidateProjection(s); return Task.CompletedTask; };
         seasons.ScheduleChanged.Subscribe(InvalidateAllSchedules);
@@ -487,7 +492,7 @@ public sealed partial class NewActivityService : Messaging.INpcInteractionHandle
         ActivityRuntimeState? runtime = null,
         Action<Ro3Emu.Server.Accounts.Persistence.RoleItemPlanBuilder>? persist = null, bool stateLockHeld = false,
         Func<Task>? beforeSync = null, Action? committed = null, string? journeySource = null,
-        string? source = null, EscrowEconomyIntent? economy = null)
+        string? source = null, EscrowEconomyIntent? economy = null, bool holdKillBagSync = false)
     {
         if (economy != null && (journeySource != null || source != null))
             throw new InvalidOperationException("Activity settlement has more than one economic family.");
@@ -536,7 +541,7 @@ public sealed partial class NewActivityService : Messaging.INpcInteractionHandle
                 session.Activities.NewActivities = next;
                 if (runtime != null) session.Activities.ActivityRuntime = runtime;
                 committed?.Invoke();
-            }, ownedAward: journeyEconomy);
+            }, ownedAward: journeyEconomy, holdKillBagSync: holdKillBagSync);
             if (!_deadlines.IsCurrent(session, lease) || session.Role?.Id != roleId)
                 throw new OperationCanceledException("Activity attachment changed during award delivery.");
             if (!accepted) return _character.ShortageOf(session, [.. (costs ?? []).Select(c => (c.Entry, (long)c.Count))]);
@@ -680,10 +685,16 @@ public sealed partial class NewActivityService : Messaging.INpcInteractionHandle
         if (lease.AttachmentGeneration == 0) return;
         var queuedKey = (session, lease.AttachmentGeneration);
         lock (_queued) if (!_queued.Add(queuedKey)) return;
+        var queuedRole = session.Role;
+        var queuedAttachment = session.Attachment;
         _loop.PostRuntime(async () =>
         {
             try { if (_deadlines.IsCurrent(session, lease)) await ReconcileAsync(session); }
-            catch (OperationCanceledException) { }
+            // The role left or attached again while the refresh waited for its admission: the admission refuses it, and
+            // the next login reconciles again. Not a loop failure (logged 72 times per S10 load test run, #484).
+            catch (OperationCanceledException) when (!ReferenceEquals(session.Role, queuedRole)
+                || !ReferenceEquals(session.Attachment, queuedAttachment) || queuedAttachment?.Cancelled == true)
+            { }
             finally { lock (_queued) _queued.Remove(queuedKey); }
         });
     }

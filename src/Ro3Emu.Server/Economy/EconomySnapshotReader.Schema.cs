@@ -22,7 +22,8 @@ public static partial class EconomySnapshotReader
         ["role_lifecycle"] = "role_id epoch deleted",
         ["owner_revision"] = "kind id part revision",
         ["owner_operation_receipt"] = "operation_id family result",
-        ["economy_meta"] = "singleton realm_id next_sequence retained_floor compacted_seq compacted_full_seq pruned_entry_seq compacted_mail_seq",
+        ["economy_meta"] = "singleton realm_id next_sequence retained_floor compacted_seq compacted_full_seq pruned_entry_seq compacted_mail_seq expired_seq",
+        ["economy_expiry"] = "from_seq to_seq expired",
         ["operation_receipt"] = "operation_id realm_id commit_seq actor_account actor_role command_kind request_fingerprint "
             + "intent_hash intent_payload source_key recorded_utc_ms effective_utc_ms outcome child_receipts before_revisions "
             + "after_revisions leg_count",
@@ -32,6 +33,7 @@ public static partial class EconomySnapshotReader
             + "counterparty_owner_kind counterparty_owner_id counterparty_compartment_kind counterparty_compartment_key "
             + "counterparty_instance_key before_fingerprint after_fingerprint source_key",
         ["economy_daily_aggregate"] = "day_utc asset_kind asset_id reason_code leg_kind entry_count net_delta abs_delta",
+        ["economy_owner_daily_aggregate"] = "owner_kind owner_id day_utc asset_kind asset_id reason_code leg_kind entry_count net_delta abs_delta",
         ["mail_delivery_replay"] = "realm_id source_key operation_id role_id delivery_key semantic_hash letter_id",
         ["dungeon_reward_obligation"] = "source_key role_id room_id activated completed state",
         ["role"] = "id account area name sex career level hair create_time last_login_time scene_entry pos_x pos_y pos_z face "

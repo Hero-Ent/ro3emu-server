@@ -54,8 +54,11 @@ public abstract class WorldUnit
     /// <summary>Called by the map's tick (AI, regeneration...).</summary>
     public virtual void Tick(MapInstance map, GameTime time) { }
 
-    /// <summary>Its tick has nothing to do while no player is on its map (<see cref="MapInstance.Tick"/>).</summary>
-    internal virtual bool Resting => false;
+    /// <summary>Its tick has nothing to do while no player is on its map (<see cref="MapInstance.Tick"/>). A unit without a
+    /// tick of its own (a gathering node, a stall, a chest) always rests: one that did not kept its whole map, every monster
+    /// on it included, ticking 20 times a second after the last player left, so each map visited added loop work for the
+    /// life of the process (#667). A unit with a tick of its own says when it rests.</summary>
+    internal virtual bool Resting => true;
 
     public Vec3 Pos => new() { X = X, Y = Y, Z = Z };
 }
@@ -75,6 +78,9 @@ public sealed class MapInstance(long sceneEntry, World world) : IGameTicker
     private readonly HashSet<WorldUnit> _members = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<(int, int), List<WorldUnit>> _cells = [];
     private readonly List<WorldUnit> _far = [];
+    // The units with one uid, in Units order: a cast found its target by walking every unit of the map, several times per
+    // cast (a tenth of the delayed-hit work at 200 players). A uid is set at creation (init).
+    private readonly Dictionary<long, List<WorldUnit>> _byUid = [];
 
     /// <summary>The units every player of this map shows, however far (<see cref="WorldUnit.SeenFromAfar"/>).</summary>
     internal IReadOnlyList<WorldUnit> Far => _far;
@@ -89,6 +95,9 @@ public sealed class MapInstance(long sceneEntry, World world) : IGameTicker
 
     internal void Widened(WorldUnit unit) => FarSight = MathF.Max(FarSight, unit.SightRadius - Ro3Emu.Server.Maps.World.ViewRadius);
 
+    /// <summary>The units of this map with <paramref name="uid"/>, in <see cref="Units"/> order (usually one).</summary>
+    public IReadOnlyList<WorldUnit> WithUid(long uid) => _byUid.TryGetValue(uid, out var units) ? units : [];
+
     private static (int, int) CellOf(float x, float z) => ((int)MathF.Floor(x / CellSize), (int)MathF.Floor(z / CellSize));
 
     internal void Add(WorldUnit unit)
@@ -97,6 +106,8 @@ public sealed class MapInstance(long sceneEntry, World world) : IGameTicker
         _resting = false;
         _units.Add(unit);
         _members.Add(unit);
+        if (!_byUid.TryGetValue(unit.Uid, out var same)) _byUid[unit.Uid] = same = [];
+        same.Add(unit);
         unit.Cell = CellOf(unit.X, unit.Z);
         if (!_cells.TryGetValue(unit.Cell, out var list)) _cells[unit.Cell] = list = [];
         list.Add(unit);
@@ -106,6 +117,7 @@ public sealed class MapInstance(long sceneEntry, World world) : IGameTicker
     {
         _units.Remove(unit);
         _members.Remove(unit);
+        if (_byUid.TryGetValue(unit.Uid, out var same) && same.Remove(unit) && same.Count == 0) _byUid.Remove(unit.Uid);
         if (unit.SeenFromAfar) _far.Remove(unit);
         if (_cells.TryGetValue(unit.Cell, out var list)) list.Remove(unit);
     }

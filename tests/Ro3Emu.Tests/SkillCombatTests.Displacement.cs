@@ -49,10 +49,10 @@ public sealed partial class SkillCombatTests
         }
         // The skills the old reading moved (Stasis, Choral, VolleyArrows...) are no rules. The rules
         // among the walk-while-casting ones are there for their descriptions: Crescent Moon "pulls the targets closer",
-        // Earthshaker's final hit knocks back, Axe Tornado and the Madogear slam pull to their centre, Gravitational Impact pulls in.
+        // Earthshaker's final hit knocks back, Axe Tornado (both Melody forms) and the Madogear slam pull to their centre, Gravitational Impact pulls in.
         var unlocked = skills.Where(r => GameData.Int(r, "_bMovement") == 1).Select(r => Script(r)).ToHashSet();
         Assert.True(unlocked.Count > 40);
-        Assert.Equal(["AxeLeapAttackS1BD2", "AxeTornadoProS1BD1", "BackSlide", "MoonSlasher2", "MoonSlasher2s1", "PinpointAttack3",
+        Assert.Equal(["AxeLeapAttackS1BD2", "AxeTornadoProS1BD1", "AxeTornadoProS1BD2", "BackSlide", "MoonSlasher2", "MoonSlasher2s1", "PinpointAttack3",
             "RetreatingShadows", "RetreatingShadowsS1", "ShieldsProtection", "VectorShock", "VectorShock1"],
             [.. unlocked.Where(CombatService.Displacements.ContainsKey).OrderBy(s => s, StringComparer.Ordinal)]);
     }
@@ -359,5 +359,29 @@ public sealed partial class SkillCombatTests
         // The caster, a viewer of the target, sees the same move.
         await Next(alice, CombatService.SkillMove, SkillStartMoveNotify.Parser, m => m.EntityID == (ulong)victim.Role.Id);
         await Loop.InvokeAsync(() => { Assert.Equal(moved.EndPos, victim.Position); return Task.CompletedTask; });
+    }
+
+    [ClientDataFact] // Pile Bunker: "up to 5 enemies within 4 meters of them ... inflicting Stun for 0.5 seconds"
+    public async Task PileBunkerHitsAroundItsTargetAndStuns()
+    {
+        await using var alice = await InWorld("Alice");
+        var (bot, a, dummy) = await ReadyAsync(alice, 6400, 16314, 1631401);
+        var buffs = _app.Services.GetRequiredService<BuffService>();
+        var near = await Target("alice", stationary: true, npcId: 5000002);
+        var far = await Target("alice", stationary: true, npcId: 5000002);
+        await Loop.InvokeAsync(() =>
+        {
+            foreach (var (m, metres) in new[] { (near, 3f), (far, 5.5f) })
+            {
+                m.StaysOutOfBattle = true; m.Hp = 1000000;
+                m.X = dummy.X + metres; m.Y = dummy.Y; m.Z = dummy.Z;
+            }
+            return Task.CompletedTask;
+        });
+        bool stunned = false;
+        await CastAtAsync(bot, 1631401, dummy);
+        Assert.Equal(0, (await Next(bot, CombatService.UseSkill, CastSkillRsp.Parser)).Result);
+        Assert.True(SpinWait.SpinUntil(() => { stunned |= buffs.UnitPiles(near, BuffService.StunGroup) > 0; return near.Hp < 1000000 && stunned; }, Wait));
+        Assert.Equal(1000000, far.Hp);
     }
 }

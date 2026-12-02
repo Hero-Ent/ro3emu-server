@@ -83,6 +83,13 @@ public sealed partial class RoleSessionService(
         session.OfflineBuffsLoaded = false;
         await systems.LeaveAsync(session, Step, () =>
         {
+            if (session.IsBot) return; // bots are placed afresh at every start: nothing of theirs is saved
+            if (roles.IsWriterFailed)
+            {
+                var p = session.Position;
+                LogShutdownSaveSkipped(log, snapshotRole ?? 0, session.Account ?? "", session.SceneEntry, p.X, p.Y, p.Z, offlineBuffs != null);
+                return;
+            }
             SavePosition(session);
             if (offlineBuffs != null && snapshotRole is { } kept) roles.SaveOfflineBuffs(kept, offlineBuffs);
         });
@@ -231,7 +238,7 @@ public sealed partial class RoleSessionService(
                 if (SelectionPhaseForTest is { } beforeAttach)
                     await beforeAttach("BeforeAttach", session);
                 if (!SelectionAvailable(session)) return;
-                await roles.TouchLoginAsync(role.Id);
+                if (!session.IsBot) await roles.TouchLoginAsync(role.Id); // a bot's row is not touched after its creation
                 if (!SelectionAvailable(session)) return;
                 session.ClearRoleLoadState();
                 session.Role = role;
@@ -298,6 +305,7 @@ public sealed partial class RoleSessionService(
         session.Combat.BuffEffectCds.Clear();
         session.Combat.ImmuneDeathOffer = null;
         session.Combat.ImmuneRecoveryUntilMs = 0;
+        session.Combat.CastWalkLockUntilMs = 0;
         session.StatusBits = 0;
         session.CurrentHp = null;
         session.CurrentSp = null;
@@ -337,7 +345,8 @@ public sealed partial class RoleSessionService(
 
         // The avatar entity replaces ClientAccount; from now on client game messages arrive raw. It carries the
         // ReconnectInfo, and OnGetAuth follows.
-        await reconnects.CreateAvatarAsync(session, $"ava-{role.Id}");
+        // A bot has no client to reconnect, so no avatar ticket.
+        if (!session.IsBot) await reconnects.CreateAvatarAsync(session, $"ava-{role.Id}");
         EnsureSelection(session, lease);
 
         // Saved client settings (intro skipped, control mode, key bindings...) via the generic DB increment sync.
@@ -372,6 +381,7 @@ public sealed partial class RoleSessionService(
         {
             // The client cannot move now: what it reports later may not include distance covered meanwhile.
             SceneService.HoldWalk(session, clock.GetUtcNow().UtcDateTime, walking: false);
+            session.WorldState.Walking = false; // it cannot be moving on now
             return;
         }
         // A skill's 31112 moved the player: the client stops its walk and its perform agent puts the unit at the move's
@@ -388,9 +398,16 @@ public sealed partial class RoleSessionService(
         session.WorldState.WalkDir = float.IsFinite(walk.Dir) ? walk.Dir : walk.Face;
         session.WorldState.LastWalkUtc = clock.GetUtcNow().UtcDateTime; // also when the walk check is off
         session.WorldState.Walking = !walk.BStop && walk.SpeedRate > 0;
+        (session.WorldState.WalkFromX, session.WorldState.WalkFromZ) = (walk.Pos.X, walk.Pos.Z);
+        session.WorldState.WalkSpeedMps = float.IsFinite(walk.SpeedRate) ? session.Speed / 100f * Math.Clamp(walk.SpeedRate, 0, 1) : 0;
         positions.MarkDirty(session, urgent: walk.BStop); // Written lazily, never on the loop
         await systems.MovedAsync(session, walk);
     }
+
+    [LoggerMessage(Level = LogLevel.Critical,
+        Message = "Skipping shutdown position/buff save for role {Role} (account {Account}, scene {Scene}, "
+            + "pos {X:F1}/{Y:F1}/{Z:F1}, unsavedOfflineBuffs={HasOfflineBuffs}) because the database writer stopped")]
+    private static partial void LogShutdownSaveSkipped(ILogger logger, long role, string account, long scene, float x, float y, float z, bool hasOfflineBuffs);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Role {Role} cleanup step {Step} waits for room in a full database queue")]
     private static partial void LogCleanupWaits(ILogger logger, long? role, string step);

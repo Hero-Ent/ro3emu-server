@@ -362,6 +362,58 @@ public sealed partial class AuctionTests : AuctionTestsHost
     }
 
     [Fact]
+    public async Task APartyLotEndsWhenTheMembersStillInsidePassAndTheOthersLeftWithoutBidding()
+    {
+        await using var alice = await InWorld("Alice");
+        await using var bob = await InWorld("Bob");
+        await using var carol = await InWorld("Carol");
+        var row = Seed(AuctionType.Dungeon, alice, bob, carol);
+        await Service<GameLoop>().InvokeAsync(() =>
+        {
+            Session(alice).InstanceId = row.RunId;
+            Session(bob).InstanceId = row.RunId;
+            return Task.CompletedTask;
+        });
+
+        await alice.SendGameAsync(AuctionService.Quit, new QuitAuctionReq { AuctionId = row.Id });
+        Assert.Equal(0, (await Next(alice, AuctionService.Quit, QuitAuctionRes.Parser)).Result);
+        Assert.Equal(AuctionState.Bidding, Service<AuctionStore>().Get(row.Id)!.State);
+
+        await bob.SendGameAsync(AuctionService.Quit, new QuitAuctionReq { AuctionId = row.Id });
+        Assert.Equal(0, (await Next(bob, AuctionService.Quit, QuitAuctionRes.Parser)).Result);
+        await Next(alice, AuctionService.DungeonDone, DungeonAuctionDoneNtf.Parser);
+        var settled = Service<AuctionStore>().Get(row.Id)!;
+        Assert.Equal(AuctionState.Settled, settled.State);
+        Assert.Contains(settled.Winner, row.Eligible);
+    }
+
+    [Fact]
+    public async Task APartyLotWithABidFromAMemberWhoLeftDoesNotEndWhenInsideMembersPass()
+    {
+        await using var alice = await InWorld("Alice");
+        await using var bob = await InWorld("Bob");
+        await using var carol = await InWorld("Carol");
+        await Gm(carol, "!zeny 5000");
+        var row = Seed(AuctionType.Dungeon, alice, bob, carol);
+        Assert.Equal(0, (await Bid(carol, row.Id, row.Price, BiddingType.Manual)).Result);
+        await Service<GameLoop>().InvokeAsync(() =>
+        {
+            Session(alice).InstanceId = row.RunId;
+            Session(bob).InstanceId = row.RunId;
+            return Task.CompletedTask;
+        });
+
+        foreach (var bot in new[] { alice, bob })
+        {
+            await bot.SendGameAsync(AuctionService.Quit, new QuitAuctionReq { AuctionId = row.Id });
+            Assert.Equal(0, (await Next(bot, AuctionService.Quit, QuitAuctionRes.Parser)).Result);
+        }
+        var current = Service<AuctionStore>().Get(row.Id)!;
+        Assert.Equal(AuctionState.Bidding, current.State);
+        Assert.True(current.End > clock.GetUtcNow().ToUnixTimeSeconds());
+    }
+
+    [Fact]
     public async Task FailedReadyMarkerRetriesOnlyAfterCompletedProducerHandoff()
     {
         await using var alice = await InWorld("Alice");
@@ -580,5 +632,66 @@ public sealed partial class AuctionTests : AuctionTestsHost
         Assert.Equal(starting - 500, Currency(alice));
         Assert.Single(Mailbox(alice).Letters, m => m.DeliveryKey.StartsWith("prebuy:", StringComparison.Ordinal)
             && m.DeliveryKey.EndsWith(":unused", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task FailedPrebuyCommitLeavesOpenItemsCacheUntouched()
+    {
+        await using var alice = await InWorld("Alice");
+        await Gm(alice, "!zeny 10000");
+        long role = (long)alice.Self!.Uuid;
+        var row = Seed(AuctionType.Dungeon, alice);
+        long now = clock.GetUtcNow().ToUnixTimeSeconds();
+        row.State = AuctionState.Public;
+        row.Start = now + 30;
+        row.End = now + 150;
+        SaveRows(row);
+        Assert.Equal(0, (await Bid(alice, row.Id, 800, BiddingType.Auto)).Result);
+        clock.Advance(TimeSpan.FromSeconds(31));
+
+        // Prime the shared OpenItems cache before triggering a commit failure during prebuy processing.
+        var cachedBefore = Assert.Single(Service<AuctionStore>().OpenItems(), r => r.Id == row.Id);
+        Assert.Equal(0, cachedBefore.Owner);
+        Assert.Equal(500, cachedBefore.Price);
+        Assert.Equal(0, cachedBefore.Reserve);
+        Assert.Equal(0, cachedBefore.Revision);
+
+        bool sawCleanCacheDuringCommit = false;
+        var accounts = Service<AccountStore>();
+        accounts.BeforeCommitForTest = label =>
+        {
+            if (label != "auction/process-prebuy") return;
+            var during = Assert.Single(Service<AuctionStore>().OpenItems(), r => r.Id == row.Id);
+            sawCleanCacheDuringCommit = ReferenceEquals(during, cachedBefore)
+                && during.Owner == 0 && during.Price == 500 && during.Reserve == 0
+                && during.Revision == 0 && !during.Auto && during.Joined.Count == 0;
+            throw new InvalidOperationException("prebuy commit probe");
+        };
+        try
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Service<AuctionService>().ProcessPrebuysAsync());
+            Assert.True(sawCleanCacheDuringCommit);
+            Assert.Equal(0, cachedBefore.Owner);
+            Assert.Equal(500, cachedBefore.Price);
+            Assert.Equal(0, cachedBefore.Reserve);
+            Assert.Equal(0, cachedBefore.Revision);
+            Assert.False(cachedBefore.Auto);
+            Assert.Empty(cachedBefore.Joined);
+            var cachedAfter = Assert.Single(Service<AuctionStore>().OpenItems(), r => r.Id == row.Id);
+            Assert.Equal(0, cachedAfter.Owner);
+            Assert.Equal(500, cachedAfter.Price);
+            Assert.Equal(0, cachedAfter.Reserve);
+            Assert.Equal(0, cachedAfter.Revision);
+            Assert.False(cachedAfter.Auto);
+            Assert.Empty(cachedAfter.Joined);
+            Assert.Equal(0, Service<AuctionStore>().Get(row.Id)!.Owner);
+        }
+        finally { accounts.BeforeCommitForTest = null; }
+
+        await Service<AuctionService>().ProcessPrebuysAsync();
+        var committed = Service<AuctionStore>().Get(row.Id)!;
+        Assert.Equal(role, committed.Owner);
+        Assert.Equal(800, committed.Reserve);
+        Assert.Empty(Mailbox(alice).Letters);
     }
 }

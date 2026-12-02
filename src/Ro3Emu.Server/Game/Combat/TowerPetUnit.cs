@@ -104,7 +104,8 @@ public sealed class TowerPetUnit : WorldUnit
                 else if (row.TryGetProperty("_kDamageParam1", out var damage)
                     && damage.ValueKind == System.Text.Json.JsonValueKind.Array && damage.GetArrayLength() > 0
                     && GameData.Number(damage[0]) is > 0
-                    && GameData.Int(row, "_iRelease") is 1 or 2
+                    // Rect360 (6) too: Sarah's Blazing Thrust 2334401, "a 10-meter-by-5-meter rectangular area ahead" (#649).
+                    && GameData.Int(row, "_iRelease") is 1 or 2 or SkillRelease.Rect360
                     && GameData.Int(row, "_iRangeType") is 1 or 2)
                     attackSkills.Add(skill);
             }
@@ -130,6 +131,9 @@ public sealed class TowerPetUnit : WorldUnit
     /// <summary>(inferred) Apply the configured attack-speed influence using the shared 100-based ASPD root.</summary>
     internal int ActionMsFor(AttackSkill skill) => skill.AttackSpeedInfluenced
         ? (int)Math.Max(200, Math.Ceiling(skill.ActionMs * 100.0 / Math.Max(1, CombatStats[AttributeId.BaseAspd]))) : skill.ActionMs;
+
+    /// <summary>Fights in its tower room: never rests (inferred).</summary>
+    internal override bool Resting => false;
 
     public override void Tick(MapInstance map, GameTime time)
     {
