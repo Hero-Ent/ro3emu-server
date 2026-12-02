@@ -13,17 +13,11 @@ public sealed partial class CombatService
 {
     private sealed record EventAttack(GameSession Target, int SkillId, long NextSwing, float StartX, float StartZ);
     private readonly Dictionary<GameSession, EventAttack> _eventAttacks = [];
-    private Func<GameSession, GameSession, bool>? _eventCanFight;
-    private Func<GameSession, GameSession, Task>? _eventPlayerKilled;
-
-    public void SetEventPvPHandlers(Func<GameSession, GameSession, bool> canFight,
-        Func<GameSession, GameSession, Task> playerKilled)
-    { _eventCanFight = canFight; _eventPlayerKilled = playerKilled; }
 
     private bool CanEventHit(GameSession source, GameSession target) => source != target
         && source.Role != null && target.Role != null && !source.Dead && !target.Dead
         && !source.SceneLoading && !target.SceneLoading && source.InstanceId != 0
-        && source.InstanceId == target.InstanceId && _eventCanFight?.Invoke(source, target) == true;
+        && source.InstanceId == target.InstanceId && CanEventFight(source, target);
 
     private bool CanPlayerHit(GameSession source, GameSession target) =>
         CanEventHit(source, target) || CanTerritoryHit(source, target);
@@ -73,7 +67,7 @@ public sealed partial class CombatService
             var targetRole = target.Role!;
             long sceneId = source.WorldScene;
             var (damage, result) = PlayerHitDamage(source, target, row);
-            if (damage > 0) foreach (var adjust in PvpDamageAdjusters) damage = Math.Max(0, adjust(source, row, result, damage));
+            if (damage > 0) foreach (var adjust in PvpDamageAdjusters.Handlers) damage = Math.Max(0, adjust(source, row, result, damage));
             var committed = await CommitPlayerDamageAsync(target, damage, row,
                 () => currentSource() && CurrentPlayerHit(source, target, attackerRole, targetRole, sceneId)
                     && CanPlayerHit(source, target), directHit: !new Data.Config.SkillConfig(row).IsFixedHit);
@@ -85,9 +79,9 @@ public sealed partial class CombatService
             {
                 if (effective > 0 && CurrentPlayerHit(source, target, attackerRole, targetRole, sceneId))
                 {
-                    foreach (var handler in PvpDealt) handler(source, target, effective, hp == 0);
-                    foreach (var handler in PvpDealtAsync) await handler(source, target, effective, hp == 0);
-                    foreach (var handler in PvpHitLanded) await handler(source, target, row, effective, hp == 0);
+                    PvpDealt.Invoke(source, target, effective, hp == 0);
+                    await PvpDealtAsync.InvokeAsync(source, target, effective, hp == 0);
+                    await PvpHitLanded.InvokeAsync(source, target, row, effective, hp == 0);
                     await ReactToHitAsync(target, null, source, row, effective);
                     await HolyLightBreaksKyrieAsync(target, row);
                 }
@@ -118,8 +112,8 @@ public sealed partial class CombatService
                     if (!ReferenceEquals(target.Role, targetRole)) continue;
                     await PlayerDiesAsync(target);
                     if (effective <= 0 || !CurrentPlayerHit(source, target, attackerRole, targetRole, sceneId)) continue;
-                    if (eventFight && _eventPlayerKilled != null) await _eventPlayerKilled(source, target);
-                    foreach (var handler in PlayerKilled)
+                    if (eventFight) await NotifyEventPlayerKilledAsync(source, target);
+                    foreach (var handler in PlayerKilled.Handlers)
                     {
                         if (!CurrentPlayerHit(source, target, attackerRole, targetRole, sceneId)) break;
                         await handler(source, target);

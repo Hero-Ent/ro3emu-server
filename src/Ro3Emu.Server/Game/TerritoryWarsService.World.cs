@@ -56,7 +56,7 @@ public sealed partial class TerritoryWarsService
             State = EntityState.Alive, NotifyType = EntityBase.Types.NotifyType.All,
             MovementInfo = new MovementInfo
             {
-                Pos = Pos, Face = Face, ServerTime = MonsterService.NowMs,
+                Pos = Pos, Face = Face, ServerTime = NowMs,
                 MoveType = MovementType.MoveTypeNone
             },
         };
@@ -91,11 +91,11 @@ public sealed partial class TerritoryWarsService
         && OwnId(killer) is var own and > 0 && OwnId(victim) is var other and > 0 && own != other;
 
     /// <summary>The role's camp is set or loaded (TaskService: the Faction Quest's sub-task tier). Listeners post.</summary>
-    public List<Action<GameSession>> CampChanged { get; } = [];
+    public SyncHook<GameSession> CampChanged { get; } = new("TerritoryWarsService.CampChanged");
 
     /// <summary>A Crystalline Ore cluster (4910101-4910103) was collected and committed (TaskService: 107102).
     /// Listeners post their work: the character lock and the territory gate are held.</summary>
-    public List<Action<GameSession>> CrystalCollected { get; } = [];
+    public SyncHook<GameSession> CrystalCollected { get; } = new("TerritoryWarsService.CrystalCollected");
 
     /// <summary>Scene-editor supply groups use NPCType 2, so MonsterService's NPCType 1 spawner cannot represent them.</summary>
     // Persisted territory pickups/drops have only a config scene; the shared event runs on public line 1.
@@ -294,7 +294,7 @@ public sealed partial class TerritoryWarsService
     {
         Uid = WorldPickupUidBase | ++_nextWorldPickupUid, SceneEntry = drop.Scene,
         X = drop.X, Y = drop.Y, Z = drop.Z,
-        NpcId = (int)Param("TerritoryWorldDeathDropItem", 4910104), Amount = drop.Amount,
+        NpcId = (int)(Data.Config.PublicParams.Of(_data).TerritoryWorldDeathDropItem ?? 4910104), Amount = drop.Amount,
         InteractionId = 491000301, DropId = drop.Id,
     });
 
@@ -358,23 +358,30 @@ public sealed partial class TerritoryWarsService
                         : $"territory-world-pickup:{state.Epoch}:{unit.Slot}:{unit.Ordinal}";
                     var movement = new EventEconomyMutation(EventEconomy.Catalog(_data), Guid.NewGuid().ToString("N"),
                         s.Account!, s.Role.Id, "event/territory-world-pickup", source,
-                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), [],
+                        _loop.NowMs, [],
                         unit.DropId == 0 ? [new EconomyQuantity(asset, unit.Amount)] : [],
                         unit.DropId == 0 ? [new EventEconomyOwnerDelta(beneficiary, asset, unit.Amount)] :
                             [new(escrow, asset, -unit.Amount), new(beneficiary, asset, unit.Amount)],
                         JsonSerializer.SerializeToUtf8Bytes(new { unit.Uid, unit.DropId, unit.Amount, Role = s.Role.Id }));
-                    if (await _character.ExchangeLockedAsync(s, [], [(SupplyCurrency, unit.Amount)],
-                        sync: false, popup: false, persist: tx =>
+                    if (await _character.ExchangeLockedAsync(s, new ExchangeRequest
+                    {
+                        Goods = [(SupplyCurrency, unit.Amount)],
+                        Sync = false,
+                        Popup = false,
+                        Persist = tx =>
                         {
                             tx.Add(new Ro3Emu.Server.Accounts.Persistence.RealmStatePlan(
                                 Ro3Emu.Server.Accounts.Persistence.RealmStateKind.TerritoryWars,
                                 JsonSerializer.SerializeToUtf8Bytes(next)));
                             tx.WithEventEconomy(movement);
-                        }, asyncCommit: true, appliedBeforeNotify: () =>
+                        },
+                        AsyncCommit = true,
+                        AppliedBeforeNotify = () =>
                         {
                             BeforeWorldPickupApplyForTest?.Invoke();
                             PublishCommitted(next);
-                        }) == null)
+                        },
+                    }) == null)
                     { unit.Taken = false; return ErrorCodes.BagFull; }
                 }
                 catch
@@ -412,7 +419,7 @@ public sealed partial class TerritoryWarsService
                     _loop.ScheduleRuntime(TimeSpan.FromSeconds(unit.RespawnSeconds), () => RespawnWorldPickupAsync(unit, generation));
                 }
                 await _character.ItemsChangedAsync(s, false);
-                if (unit.DropId == 0) foreach (var handler in CrystalCollected) handler(s);
+                if (unit.DropId == 0) foreach (var handler in CrystalCollected.Handlers) handler(s);
                 return 0;
             }
             finally { _worldGate.Release(); }
@@ -456,8 +463,8 @@ public sealed partial class TerritoryWarsService
 
     private long WorldCarryLimit()
     {
-        if (_data.Table("PublicParamConfig").TryGetValue("TerritoryWorldDropItemCarryLimit", out var limits)
-            && limits.ValueKind == JsonValueKind.Object && limits.TryGetProperty("133", out var amount))
+        if (Data.Config.PublicParams.Of(_data).TerritoryWorldDropItemCarryLimit is { ValueKind: JsonValueKind.Object } limits
+            && limits.TryGetProperty("133", out var amount))
             return (long)(GameData.Number(amount) ?? 5000);
         return 5000;
     }
@@ -483,9 +490,9 @@ public sealed partial class TerritoryWarsService
                     if (!victim.Dead || victim.SceneLoading || victim.InstanceId != 0 || victim.LineNumber != 1
                         || !IsWorldTerritory(victim.SceneEntry)) return;
                     int camp = victim.TerritoryWars?.Camp ?? LoadRole(victim.Role.Id).Camp;
-                    var rates = _data.Table("PublicParamConfig").GetValueOrDefault("TerritoryWorldDeathDropRate");
-                    if (rates.ValueKind != JsonValueKind.Array || camp < 1 || camp > rates.GetArrayLength()) return;
-                    double rate = GameData.Number(rates[camp - 1]) ?? 0;
+                    if (Data.Config.PublicParams.Of(_data).TerritoryWorldDeathDropRate is not { } rates
+                        || camp < 1 || camp > rates.Length) return;
+                    double rate = rates[camp - 1];
                     long carried = victim.Progress.Currency.GetValueOrDefault(SupplyCurrency);
                     int lost = (int)Math.Min(int.MaxValue, Math.Ceiling(carried * Math.Clamp(rate, 0, 1)));
                     if (lost <= 0) return;
@@ -500,21 +507,24 @@ public sealed partial class TerritoryWarsService
                     var movement = new EventEconomyMutation(EventEconomy.Catalog(_data), Guid.NewGuid().ToString("N"),
                         victim.Account!, victim.Role.Id, "event/territory-world-death",
                         $"territory-drop:{state.Epoch}:{drop.Id}:create",
-                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), [], [],
+                        _loop.NowMs, [], [],
                         [new(new(EconomyOwnerKind.Role, victim.Role.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)), asset, -lost),
                          new(new(EconomyOwnerKind.Escrow, "territory-drop:" + state.Epoch), asset, lost)],
                         JsonSerializer.SerializeToUtf8Bytes(new { drop.Id, drop.Amount, Role = victim.Role.Id }));
                     try
                     {
-                        if (await _character.ExchangeLockedAsync(victim, [(SupplyCurrency, (long)lost)], [],
-                            sync: false, popup: false, persist: tx =>
+                        if (await _character.ExchangeLockedAsync(victim, new ExchangeRequest
+                        {
+                            Cost = [(SupplyCurrency, (long)lost)], Sync = false, Popup = false, AsyncCommit = true,
+                            Persist = tx =>
                             {
                                 tx.Add(new Ro3Emu.Server.Accounts.Persistence.RealmStatePlan(
                                     Ro3Emu.Server.Accounts.Persistence.RealmStateKind.TerritoryWars,
                                     JsonSerializer.SerializeToUtf8Bytes(next)));
                                 tx.WithEventEconomy(movement);
-                            }, asyncCommit: true, appliedBeforeNotify: () =>
-                            { BeforeWorldDeathApplyForTest?.Invoke(); PublishCommitted(next); }) == null) return;
+                            },
+                            AppliedBeforeNotify = () => { BeforeWorldDeathApplyForTest?.Invoke(); PublishCommitted(next); },
+                        }) == null) return;
                     }
                     catch
                     {

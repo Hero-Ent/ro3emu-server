@@ -118,7 +118,7 @@ public sealed partial class DungeonService
         if (a.SceneActors.Concat(a.Allies).FirstOrDefault(u => u.NpcId == cue.Walk && !u.Removed) is not { } unit
             || _catalog.SceneRoute(a.Plan.SceneEntry, cue.Patrol, cue.Path) is not { Count: > 0 } route) return;
         int ms = await WalkPathAsync(a, unit, [new MapPoint(unit.X, unit.Y, unit.Z, unit.Face), .. route]);
-        a.AllyBusyUntil[unit.Uid] = MonsterService.NowMs + ms; // an ally does not wander off meanwhile
+        a.AllyBusyUntil[unit.Uid] = _loop.NowMs + ms; // an ally does not wander off meanwhile
     }
 
     /// <summary>A shown unit plays a skill's show (31100 from it): an actor, an ally, a cue unit or a rider.</summary>
@@ -266,7 +266,7 @@ public sealed partial class DungeonService
     private async Task WalkSegmentAsync(Attempt a, SceneActorUnit unit, MapPoint to, int ms)
     {
         if (unit.Removed) return;
-        long now = MonsterService.NowMs;
+        long now = _loop.NowMs;
         await _world.MoveUnitAsync(unit, unit.Walk(to.X, to.Y, to.Z, now, now + ms));
         foreach (var rider in a.UnitRiders.GetValueOrDefault(unit.Uid) ?? [])
         {
@@ -293,7 +293,7 @@ public sealed partial class DungeonService
             return false;
         }
         int hold = await EntranceAsync(monster, monster.Template.NpcId);
-        long readyAt = MonsterService.NowMs + Math.Max(0, hold);
+        long readyAt = _loop.NowMs + Math.Max(0, hold);
         if (hold > 0) monster.BusyUntilMs = readyAt;
         _monsters.ArmScriptedSkills(monster, readyAt);
         return true;
@@ -344,7 +344,7 @@ public sealed partial class DungeonService
     {
         if (a.Settled || a.Room.Closed || ship.Dead) return;
         _monsters.Turn(ship, face);
-        long now = MonsterService.NowMs;
+        long now = _loop.NowMs;
         foreach (var rider in a.UnitRiders.GetValueOrDefault(ship.Uid) ?? [])
         {
             if (rider.Seat is not { } seat || rider.Removed) continue;
@@ -385,7 +385,7 @@ public sealed partial class DungeonService
         {
             SrcID = unit.Uid, SkillID = (int)skill, TargetId = unit.Uid, TargetPos = unit.Pos,
             Face = unit is SceneActorUnit { Seat: not null } ? (unit.X > 245 ? 270f : 90f) : unit.Face,
-            SessionId = Interlocked.Increment(ref _cueSession), SkillMs = ms, StartTime = MonsterService.NowMs, PlayAct = true,
+            SessionId = Interlocked.Increment(ref _cueSession), SkillMs = ms, StartTime = _loop.NowMs, PlayAct = true,
         });
         return ms;
     }

@@ -107,22 +107,24 @@ public sealed partial class CombatService
             : row == null ? ErrorCodes.SkillUnknown
             : req.OpUnitId != 0 && req.OpUnitId != s.Role.Id && owned == null ? ErrorCodes.SkillRequirements
             : !float.IsFinite(req.Face) || req.TargetPos is { } pos && !Finite(pos) ? ErrorCodes.Parameter : 0;
-        int? own = null;
+        (ICombatRule Rule, int Result)? own = null;
         if (error == 0)
         {
             req.SkillId = (int)GameData.Int(row!.Value, "_iID");
-            own = owned == null ? OwnSkillAdmit?.Invoke(s, req.SkillId) : null;
-            if (own is { } ownError && ownError != 0) error = ownError;
+            own = owned == null ? TryAdmitOwnSkill(s, req.SkillId) : null;
+            if (own is { Result: var ownError } && ownError != 0) error = ownError;
             else if (own == null && (owned != null ? !owned.Skills.Contains(req.SkillId)
-                : !Learned(s, row!.Value) && s.GmCastSkill != request.SkillId && !GrantedSkill.Exists(granted => granted(s, req.SkillId))))
+                : !Learned(s, row!.Value) && s.GmCastSkill != request.SkillId && !GrantedSkill.Handlers.Any(granted => granted(s, req.SkillId))))
                 error = ErrorCodes.SkillNotLearned;
             else if (!SkillModeAllowed(s, row!.Value)) error = ErrorCodes.SkillRequirements;
             else if (own == null && owned == null && s.GmCastSkill != request.SkillId && !SkillConditionMet(s, row.Value)) error = ErrorCodes.SkillRequirements;
             else if (GameData.Int(row!.Value, "_iBasicType") != 1) error = ErrorCodes.SkillPassive;
             else if (_buffs.HasForbidden(s, new SkillConfig(row.Value).IsNormalAttack(_data)
                 ? ForbiddenState.NormalAttack : ForbiddenState.CastSkill)) error = ErrorCodes.SkillBadState;
-            else if (req.SkillId == PublicSkill("WorldTreeSkillId") && _buffs.HasForbidden(s, ForbiddenState.UseItem)) error = ErrorCodes.ItemUseForbidden;
-            else if (req.SkillId == PublicSkill("WorldTreeSkillId") && !ItemAllowedInMap(s, (int)PublicSkill("WorldTreeItemId"))) error = ErrorCodes.ItemUseAreaForbidden;
+            else if (req.SkillId == (Data.Config.PublicParams.Of(_data).WorldTreeSkillId ?? 0) && _buffs.HasForbidden(s, ForbiddenState.UseItem)) error = ErrorCodes.ItemUseForbidden;
+            else if (req.SkillId == (Data.Config.PublicParams.Of(_data).WorldTreeSkillId ?? 0)
+            && !ItemAllowedInMap(s, (int)(Data.Config.PublicParams.Of(_data).WorldTreeItemId ?? 0)))
+                error = ErrorCodes.ItemUseAreaForbidden;
             else if (req.IsExtraSkill && owned == null && GameData.Int(row.Value, "_iExtraType") == 0) error = ErrorCodes.SkillRequirements;
         }
         var origin = owned?.Pos ?? s.Position;
@@ -174,7 +176,7 @@ public sealed partial class CombatService
         await PayCostsAsync(s, costs);
         if (!unlimited) await _buffs.SpendEnergyAsync(s, row!.Value);
         int lead = turn;
-        if (owned == null) foreach (var before in BeforeCast) lead += await before(s, req.SkillId);
+        if (owned == null) foreach (var before in BeforeCast.Handlers) lead += await before(s, req.SkillId);
         var shot = turret ? TurretFired?.Invoke(s, req) : null;
         if (!lineup) await s.SendGameAsync(UseSkill, new CastSkillRsp { SessionId = id, IsAutoCast = req.IsAutoCast });
         if (shot != null) await TurretMuzzleAsync(s, req, shot);
@@ -200,7 +202,7 @@ public sealed partial class CombatService
             _eventAttacks[s] = new EventAttack(playerTarget, loopSkill,
                 Now + lead + SkillMs(s, row.Value) + ChantMs(s, row.Value) + 1,
                 s.Position.X, s.Position.Z);
-        if (own != null) await OwnSkillCast!(s, req.SkillId);
+        if (own is { Rule: var ownRule }) await ownRule.CastOwnSkillAsync(s, req.SkillId);
         else await StartCooldownAsync(s, row.Value, SkillConfig.Get(_data, request.SkillId) is { } asked ? (int)asked.Mode : null);
         // A follow-up's cast spends the status that offered it (SkillService.FollowUps).
         if (own == null && owned == null && _skills.FollowUpStatus(s, new SkillConfig(row.Value)) is { } offered) await _buffs.RemoveAsync(s, offered);
@@ -330,8 +332,13 @@ public sealed partial class CombatService
                 s.WorldScene, s.SceneGeneration, AttributeCosts = costs.Attrs, BuffCosts = costs.Buffs,
                 EnergyCosts = costs.Energy, Outcome = "admitted"
             });
-        return await _character.ExchangeLockedAsync(s, costs.Items, [], popup: false,
-            persist: tx => tx.WithEconomy(mutation), asyncCommit: true) != null;
+        return await _character.ExchangeLockedAsync(s, new ExchangeRequest
+        {
+            Cost = costs.Items,
+            Popup = false,
+            Persist = tx => tx.WithEconomy(mutation),
+            AsyncCommit = true,
+        }) != null;
     }
 
     private Task RefuseCastAsync(GameSession s, CastSkillReq req, int error, long parameter) => RefuseCoreAsync(s, req, error, parameter);
@@ -443,17 +450,16 @@ public sealed partial class CombatService
     private bool Learned(GameSession s, JsonElement row)
     {
         int id = (int)GameData.Int(row, "_iID");
-        if (id == PublicSkill("WorldTreeSkillId")) return true; // paid item skill, LC_ReviveHelper.
-        if (TurretSkill?.Invoke(s, id) == true) return true; // the turret's fire button
+        if (id == (Data.Config.PublicParams.Of(_data).WorldTreeSkillId ?? 0)) return true; // paid item skill, LC_ReviveHelper.
+        if (TurretSkill?.Invoke(s, id) == true) return true; // Hero Saga: the turret's fire button
         // A Survivor Battle career owns the match skill set (TimedBattleService.Chicken), not the job tree.
-        if (MatchSkillRule?.Invoke(s, id) is { } granted) return granted;
+        if (EvaluateMatchSkillRule(s, id) is { } granted) return granted;
         if (new SkillConfig(row) is var skill && skill.IsNormalAttack(_data)) return _skills.MayCastAttack(s, skill);
         return _skills.Level(s.Progress!, (int)GameData.Int(row, "_iSkillID")) >= GameData.Int(row, "_iLevel");
     }
 
     private MonsterUnit? FindMonster(long sceneId, long uid) => _world.Map(sceneId).Units.OfType<MonsterUnit>().FirstOrDefault(m => m.Uid == uid && !m.Dead);
     private GameSession? FindPlayer(GameSession s, long uid, bool dead = false) => _world.PlayersIn(s.WorldScene).FirstOrDefault(p => p.Role?.Id == uid && p.Dead == dead);
-    private long PublicSkill(string key) => _data.Table("PublicParamConfig").TryGetValue(key, out var value) ? (long)(GameData.Number(value) ?? 0) : 0;
     private static bool Finite(Vec3 p) => float.IsFinite(p.X) && float.IsFinite(p.Y) && float.IsFinite(p.Z);
     private static float Distance(Vec3 a, Vec3 b) => MonsterService.Distance(a.X, a.Z, b.X, b.Z);
     private static float Range(JsonElement row) => Math.Max(0, GameData.Int(row, "_iDistanceMax") / 100f);
@@ -491,8 +497,8 @@ public sealed partial class CombatService
     // How long after an auto attack started on the move its first stop still counts as its start (inferred: the client
     // stops right after the cast; upstream allows 300 ms for a cast's).
     private const long AttackStopGraceMs = 500;
-    private static double WalkedSeconds(DateTime since) => Math.Clamp((DateTime.UtcNow - since).TotalSeconds, 0, MaxWalkSlackSeconds);
-    private static float WalkSlack(GameSession s) => !s.Walking ? 0 : (float)(s.Speed / 100.0 * WalkedSeconds(s.LastWalkUtc));
+    private static double WalkedSeconds(DateTime since, DateTime now) => Math.Clamp((now - since).TotalSeconds, 0, MaxWalkSlackSeconds);
+    private static float WalkSlack(GameSession s) => !s.Walking ? 0 : (float)(s.Speed / 100.0 * WalkedSeconds(s.LastWalkUtc, s.UtcNow));
 
     /// <summary>
     /// Where along the walk in progress the caster can be nearest to the target: the walk goes straight from the last walk's
@@ -551,7 +557,7 @@ public sealed partial class CombatService
             if (revive)
             {
                 if (player == s) return ErrorCodes.SkillTargetInvalid;
-                if (req.SkillId == PublicSkill("WorldTreeSkillId") ? ReviveItemSkill == null : ReviveOffer == null)
+                if (req.SkillId == (Data.Config.PublicParams.Of(_data).WorldTreeSkillId ?? 0) ? ReviveItemSkill == null : ReviveOffer == null)
                     return ErrorCodes.SkillReviveNotAllowed;
                 if (ReviveCheck?.Invoke(player!) is { } reviveError && reviveError != 0) return reviveError;
             }
@@ -592,7 +598,7 @@ public sealed partial class CombatService
         // nothing (auto-combat kept re-casting at a target the client saw as free). A siege keeps its (inferred) walls
         // through SkillLineBlocked.
         if (new SkillConfig(row).PassBlock == 2
-            && SkillLineBlocked?.Invoke(s, release == 1 ? monster : null, origin, targetPosition) == true)
+            && IsSkillLineBlocked(s, release == 1 ? monster : null, origin, targetPosition))
             return ErrorCodes.SkillBlocked;
         return 0;
     }
@@ -660,7 +666,9 @@ public sealed partial class CombatService
         if (costs.Attrs.Count > 0)
         {
             var stats = _character.Stats(s);
-            await _character.SetHpSpAsync(s, stats[2000] - costs.Attrs.GetValueOrDefault(2000), stats[2001] - costs.Attrs.GetValueOrDefault(2001));
+            await _character.SetHpSpAsync(s,
+            stats[AttributeId.Hp] - costs.Attrs.GetValueOrDefault(AttributeId.Hp),
+            stats[AttributeId.Sp] - costs.Attrs.GetValueOrDefault(AttributeId.Sp));
         }
         foreach (var (group, count) in costs.Buffs)
             await _buffs.ConsumeBuffPilesAsync(s, group, (int)count);
@@ -669,7 +677,7 @@ public sealed partial class CombatService
     /// <summary>Ends a skill group's running cooldowns now, each under the mode it was shown (a talent's reset).</summary>
     internal static async Task ResetCooldownAsync(GameSession s, int group)
     {
-        long now = Now;
+        long now = s.NowMs;
         var notice = new SkillCdNotify { Uuid = s.Role!.Id };
         foreach (var (key, end) in s.SkillModeCds.Where(c => c.Key.Group == group && c.Value > now).ToArray())
         {
@@ -684,7 +692,7 @@ public sealed partial class CombatService
     /// <summary>Takes this long off a skill group's running cooldowns (Crescent Wheel on Axe Tornado), each under the mode it was shown; past its end it ends.</summary>
     internal static async Task CutCooldownAsync(GameSession s, int group, long ms)
     {
-        long now = Now;
+        long now = s.NowMs;
         var notice = new SkillCdNotify { Uuid = s.Role!.Id };
         foreach (var (key, end) in s.SkillModeCds.Where(c => c.Key.Group == group && c.Value > now).ToArray())
         {
@@ -827,7 +835,7 @@ public sealed partial class CombatService
         }
         else if (!independent && s.CastWalkLock != 0) await _buffs.SetCastWalkLockAsync(s, 0);
         if (actor == null && config.Movement == 0 && (holdStill || !s.Walking))
-            SceneService.HoldWalk(s, DateTime.UtcNow.AddMilliseconds(leadMs + action.ChantMs + action.ActionMs), s.Walking);
+            SceneService.HoldWalk(s, s.UtcNow.AddMilliseconds(leadMs + action.ChantMs + action.ActionMs), s.Walking);
         s.WorldState.ResurrectionCastId = IsResurrection(row) ? id : 0;
         s.Face = face;
         req.Face = face;
@@ -887,14 +895,14 @@ public sealed partial class CombatService
         if (mechanic.SelfHpCostPercent > 0)
         {
             var stats = _character.Stats(s);
-            long amount = stats[101] * mechanic.SelfHpCostPercent / 100;
+            long amount = stats[AttributeId.MaxHp] * mechanic.SelfHpCostPercent / 100;
             // A row whose _kCost already charges HP (type 7 on attribute 2000: Energy Release [7, 2000, 101, 5000]) has
             // paid it in the cost step; otherwise the HP is spent here, never fatally.
             bool paid = Tuples(action.Row, "_kCost").Any(t => t.GetArrayLength() > 1 && GameData.Number(t[1]) == 2000);
             if (!paid)
             {
-                amount = Math.Min(amount, Math.Max(0, stats[2000] - 1));
-                await _character.SetHpSpAsync(s, stats[2000] - amount, null);
+                amount = Math.Min(amount, Math.Max(0, stats[AttributeId.Hp] - 1));
+                await _character.SetHpSpAsync(s, stats[AttributeId.Hp] - amount, null);
             }
             if (mechanic.ShieldBuff is int shield)
                 await _buffs.AddSupportAsync(s, shield, mechanic.ShieldMs > 0 ? mechanic.ShieldMs : Math.Max(1000, mechanic.FollowUpDelayMs), role.Id, amount);
@@ -1010,7 +1018,7 @@ public sealed partial class CombatService
 
     private static bool Live(GameSession s, ActiveSkillCast action) => !action.Cancelled && (action.Independent || ReferenceEquals(s.SkillCast, action))
         && !s.Dead && !s.SceneLoading && s.Role?.Id == action.OwnerId && s.WorldScene == action.WorldScene
-        && (action.Operator == null || !action.Operator.Removing && action.Operator.ExpiresMs > Now);
+        && (action.Operator == null || !action.Operator.Removing && action.Operator.ExpiresMs > s.NowMs);
 
     private int SkillMs(GameSession s, JsonElement row)
     {
@@ -1158,7 +1166,7 @@ public sealed partial class CombatService
             && (FindMonster(s.WorldScene, action.Request.TargetId) is { Hp: > 0 } || EventTarget(s, action.Request.TargetId) is { Dead: false })
             && SkillShow.MoveInterruptOffset(_data.SkillTemplate(new SkillConfig(action.Row).ScriptShow), action.ChantMs, action.ActionMs) is { } moveMs)
             s.SwingLockUntilMs = action.StartMs + moveMs;
-        s.WalkAllowance.Release(DateTime.UtcNow);
+        s.WalkAllowance.Release(s.UtcNow);
         await ToPlayerAndViewersAsync(s, SkillEnd, new SkillEndNotify
         {
             SrcID = action.SourceId, SessionId = action.Id, Type = SkillEndNotify.Types.SkillEndType.Interrupted,
@@ -1199,7 +1207,7 @@ public sealed partial class CombatService
             // 11.10), so that first stop is where the auto-attack starts, not a step away that ends it. Hero Saga: the
             // grace is AttackStopGraceMs (500 ms, tested in game 22.10) instead of upstream's 300 ms (inferred).
             if (a.StartedWalking && !s.Walking && Now - a.StartMs <= AttackStopGraceMs
-                && MonsterService.Distance(a.StartX, a.StartZ, s.Position.X, s.Position.Z) <= a.ArrivalSpeed * WalkedSeconds(a.WalkFromUtc) + 0.5)
+                && MonsterService.Distance(a.StartX, a.StartZ, s.Position.X, s.Position.Z) <= a.ArrivalSpeed * WalkedSeconds(a.WalkFromUtc, s.UtcNow) + 0.5)
             {
                 a.StartX = s.Position.X; a.StartZ = s.Position.Z;
                 a.StartedWalking = false;

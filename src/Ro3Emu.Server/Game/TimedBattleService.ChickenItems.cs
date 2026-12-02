@@ -43,7 +43,7 @@ internal sealed class ChickenChestUnit : WorldUnit
     {
         Uuid = (ulong)Uid, EntityTemplateID = (ulong)NpcId, EntityType = 2, Name = Name, EntityCamp = 3, Face = Face,
         State = EntityState.Alive, NotifyType = EntityBase.Types.NotifyType.All, ChickenChestInfo = Info(),
-        MovementInfo = new MovementInfo { Pos = Pos, Face = Face, ServerTime = MonsterService.NowMs, MoveType = MovementType.MoveTypeNone },
+        MovementInfo = new MovementInfo { Pos = Pos, Face = Face, ServerTime = NowMs, MoveType = MovementType.MoveTypeNone },
     };
 
     public EntityBase Change() => new()
@@ -486,7 +486,7 @@ public sealed partial class TimedBattleService
     {
         if (session.Dead || amount <= 0) return;
         var stats = _character.Stats(session);
-        long before = stats[2000], after = Math.Min(stats[101], before + amount);
+        long before = stats[AttributeId.Hp], after = Math.Min(stats[AttributeId.MaxHp], before + amount);
         if (after <= before) return;
         me.Cure += after - before;
         await _character.SetHpSpAsync(session, after, null);

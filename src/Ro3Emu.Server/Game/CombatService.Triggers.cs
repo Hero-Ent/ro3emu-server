@@ -18,9 +18,9 @@ public sealed partial class CombatService
 
     private void WireSkillTriggers()
     {
-        _buffs.Expired.Add(BuffExpiredAsync);
-        TakenAsync.Add(HitTakenTriggersAsync);
-        DealtAsync.Add(DamageDealtTriggersAsync);
+        _buffs.Expired.Subscribe(BuffExpiredAsync);
+        TakenAsync.Subscribe(HitTakenTriggersAsync);
+        DealtAsync.Subscribe(DamageDealtTriggersAsync);
     }
 
     private bool TriggerReady(long holder, SkillMechanics.BuffTrigger trigger)

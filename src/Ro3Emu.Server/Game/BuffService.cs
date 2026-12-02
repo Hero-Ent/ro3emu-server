@@ -40,7 +40,7 @@ public sealed partial class BuffService : IGameTicker
     private readonly Dictionary<long, long> _expiring = [];
 
     /// <summary>Subscribers recompute effective skill parameters/slots after a buff changes.</summary>
-    public List<Func<GameSession, Task>> Changed { get; } = [];
+    public AsyncHook<GameSession> Changed { get; } = new("BuffService.Changed");
 
     /// <summary>A player's control state or forbidden actions changed (CombatService ends a cast they forbid).</summary>
     internal Func<GameSession, Task>? ControlChanged { get; set; }
@@ -49,11 +49,11 @@ public sealed partial class BuffService : IGameTicker
     internal Func<long, JsonElement, IReadOnlyList<(long Id, double Value)>, IReadOnlyList<(long Id, double Value)>>? SourceAttributes { get; set; }
 
     /// <summary>Subscribers publish effective unit stats after a timed attribute buff changes.</summary>
-    public List<Func<WorldUnit, Task>> UnitChanged { get; } = [];
+    public AsyncHook<WorldUnit> UnitChanged { get; } = new("BuffService.UnitChanged");
 
     /// <summary>A buff ran out on its own (not dispelled): the player holder, or the unit holder, and the buff. Skill triggers
     /// such as Venom Splasher's delayed detonation subscribe (CombatService buff triggers).</summary>
-    public List<Func<GameSession?, WorldUnit?, ActiveBuff, Task>> Expired { get; } = [];
+    public AsyncHook<GameSession?, WorldUnit?, ActiveBuff> Expired { get; } = new("Buff.Expired");
 
     public BuffService(GameData data, World world, SessionRegistry sessions, CharacterService character, GameLoop loop, ILogger<BuffService> log)
     {
@@ -65,8 +65,8 @@ public sealed partial class BuffService : IGameTicker
         this._log = log;
         character.GiveBuff = (p, buff, ms) => AddAsync(p, buff, ms, p.Role!.Id);
         character.IsItemUseForbidden = p => HasForbidden(p, ForbiddenState.UseItem);
-        character.DynamicProperties.Add(SupportShieldProperties);
-        character.DynamicProperties.Add(BlindProperties);
+        character.DynamicProperties.Subscribe(SupportShieldProperties);
+        character.DynamicProperties.Subscribe(BlindProperties);
         world.UnitRemoved.Add(unit => { ForgetUnit(unit.Uid); return Task.CompletedTask; });
     }
 
@@ -131,6 +131,18 @@ public sealed partial class BuffService : IGameTicker
         _ => 0,
     };
 
+    private sealed record BuffAddOptions
+    {
+        public static readonly BuffAddOptions Default = new();
+        public long ShieldAmount { get; init; }
+        public bool GuardianOwned { get; init; }
+        public bool ShieldDebuffImmunity { get; init; }
+        public int HpFloorBasisPoints { get; init; }
+        public double AttributeMultiplier { get; init; } = 1;
+        public bool StackShield { get; init; }
+        public bool UntilSpent { get; init; }
+    }
+
     /// <summary>Place or refresh a validated buff. Zero-time source rows retain the previous 60s fallback (inferred).</summary>
     public Task AddAsync(GameSession p, int configId, int durationMs, long sourceId) =>
         AddCoreAsync(p, configId, durationMs, sourceId, null);
@@ -143,28 +155,35 @@ public sealed partial class BuffService : IGameTicker
     /// <summary>Apply a timed buff with an optional finite shield. The caller evaluates any shield formula;
     /// BuffConfig._kChangeAttri is a verified data source, while shield stacking and rounding are inferred.</summary>
     public Task AddSupportAsync(GameSession p, int configId, int durationMs, long sourceId, long shieldAmount = 0) =>
-        AddCoreAsync(p, configId, durationMs, sourceId, null, shieldAmount);
+        AddCoreAsync(p, configId, durationMs, sourceId, null, new BuffAddOptions { ShieldAmount = shieldAmount });
 
     /// <summary>Apply a player skill's shield buff (<see cref="SkillShieldRules"/>): each pile adds one
     /// <paramref name="shieldPerPile"/> to the live shield, up to one per pile (inferred).</summary>
     internal Task AddSkillShieldAsync(GameSession p, int configId, int durationMs, long sourceId, long shieldPerPile) =>
-        AddCoreAsync(p, configId, durationMs, sourceId, null, shieldPerPile, stackShield: true);
+        AddCoreAsync(p, configId, durationMs, sourceId, null,
+            new BuffAddOptions { ShieldAmount = shieldPerPile, StackShield = true });
 
     internal Task AddGuardianAsync(GameSession p, int configId, int durationMs, long sourceId, long shieldAmount = 0,
         bool shieldDebuffImmunity = false, int hpFloorBasisPoints = 0, double attributeMultiplier = 1) =>
-        AddCoreAsync(p, configId, durationMs, sourceId, null, shieldAmount, guardianOwned: true,
-            shieldDebuffImmunity, hpFloorBasisPoints, attributeMultiplier);
+        AddCoreAsync(p, configId, durationMs, sourceId, null, new BuffAddOptions
+        {
+            ShieldAmount = shieldAmount,
+            GuardianOwned = true,
+            ShieldDebuffImmunity = shieldDebuffImmunity,
+            HpFloorBasisPoints = hpFloorBasisPoints,
+            AttributeMultiplier = attributeMultiplier,
+        });
 
     private async Task AddCoreAsync(GameSession p, int configId, int durationMs, long sourceId, int? explicitPileCount,
-        long shieldAmount = 0, bool guardianOwned = false, bool shieldDebuffImmunity = false, int hpFloorBasisPoints = 0,
-        double attributeMultiplier = 1, bool stackShield = false, bool untilSpent = false)
+        BuffAddOptions? options = null)
     {
+        options ??= BuffAddOptions.Default;
         if (p.Role == null || _data.Row("BuffConfig", configId) is not { } row || GameData.Int(row, "_iBuffID") <= 0) return;
-        if (await RejectIncomingAsync(p, row, guardianOwned, sourceId)) return;
+        if (await RejectIncomingAsync(p, row, options.GuardianOwned, sourceId)) return;
         if (durationMs <= 0) durationMs = (int)GameData.Int(row, "_iTime");
         if (durationMs <= 0) durationMs = 60000;
         if (sourceId != p.Role.Id && !ApplyDecay(p.Role.Id, p.SceneEntry, configId, ref durationMs)) return;
-        long now = MonsterService.NowMs;
+        long now = _loop.NowMs;
         int group = (int)GameData.Int(row, "_iBuffID");
         bool multiSource = GameData.Int(row, "_iMultiSource") != 0;
         var existing = p.Buffs.FirstOrDefault(b => !b.IsPassive && !b.IsTotemOwned && _data.Row("BuffConfig", b.ConfigId) is { } old
@@ -178,12 +197,12 @@ public sealed partial class BuffService : IGameTicker
         if (existing != null && existing.ConfigId != configId) { await RemoveAsync(p, existing); existing = null; }
         IEnumerable<(long Id, double Value)> pairs = GameData.Pairs(row, "_kChangeAttri");
         if (SourceAttributes != null) pairs = SourceAttributes(sourceId, row, [.. pairs]);
-        var changes = pairs.Select(c => (c.Id, c.Value * pile * attributeMultiplier)).ToList();
+        var changes = pairs.Select(c => (c.Id, c.Value * pile * options.AttributeMultiplier)).ToList();
         var buff = new ActiveBuff(existing?.Guid ?? Interlocked.Increment(ref _guids), configId,
-            now + durationMs, durationMs, changes, sourceId, pile, StateOrdinal: StateFor(configId, group, guardianOwned),
-            ShieldRemaining: stackShield ? SkillShieldRules.Stacked(LiveShield(existing), shieldAmount, pile) : Math.Max(0, shieldAmount),
-            IsGuardianOwned: guardianOwned, ShieldDebuffImmunity: shieldDebuffImmunity, HpFloorBasisPoints: hpFloorBasisPoints,
-            UntilSpent: untilSpent);
+            now + durationMs, durationMs, changes, sourceId, pile, StateOrdinal: StateFor(configId, group, options.GuardianOwned),
+            ShieldRemaining: options.StackShield ? SkillShieldRules.Stacked(LiveShield(existing), options.ShieldAmount, pile) : Math.Max(0, options.ShieldAmount),
+            IsGuardianOwned: options.GuardianOwned, ShieldDebuffImmunity: options.ShieldDebuffImmunity, HpFloorBasisPoints: options.HpFloorBasisPoints,
+            UntilSpent: options.UntilSpent);
         if (existing != null) p.Buffs.Remove(existing);
         p.Buffs.Add(buff);
         TrackPeriodic(p, null, buff);
@@ -196,10 +215,10 @@ public sealed partial class BuffService : IGameTicker
             EntityUuid = (ulong)p.Role.Id, BuffInfo = new AoIBuffInfo { AddBuffs = { info } },
         });
         if (existing?.StateOrdinal != buff.StateOrdinal || buff.StateOrdinal != 0) await RefreshControlAsync(p);
-        if (guardianOwned && group == BlindGroup) await PublishBlindAsync(p);
+        if (options.GuardianOwned && group == BlindGroup) await PublishBlindAsync(p);
         if (buff.Changes.Count > 0 || existing?.Changes.Count > 0 || buff.ShieldRemaining > 0 || existing?.ShieldRemaining > 0)
             await _character.RefreshStatsAsync(p);
-        foreach (var handler in Changed) await handler(p);
+        foreach (var handler in Changed.Handlers) await handler(p);
     }
 
     /// <summary>Source-owned passive configuration. Zero-time totem passives are permanent until that source is removed;
@@ -232,7 +251,7 @@ public sealed partial class BuffService : IGameTicker
         int count = Math.Min(maximum, (existing?.PileCount ?? 0) + 1);
         var changes = GameData.Pairs(row, "_kChangeAttri").Where(c => c.Value != 0)
             .Select(c => (c.Id, c.Value * count)).ToArray();
-        long now = MonsterService.NowMs;
+        long now = _loop.NowMs;
         var buff = new ActiveBuff(existing?.Guid ?? ++_guids, configId, now + durationMs, durationMs, changes, sourceId, count,
             IsTotemOwned: true);
         if (existing != null) p.Buffs.Remove(existing);
@@ -252,7 +271,7 @@ public sealed partial class BuffService : IGameTicker
     {
         if (_data.Row("BuffConfig", configId) is not { } row || durationMs <= 0) return;
         var existing = p.Buffs.FirstOrDefault(b => b.IsTotemOwned && !b.IsPassive && b.ConfigId == configId && b.SourceId == sourceId);
-        long now = MonsterService.NowMs;
+        long now = _loop.NowMs;
         var buff = new ActiveBuff(existing?.Guid ?? ++_guids, configId, now + durationMs, durationMs,
             [.. GameData.Pairs(row, "_kChangeAttri").Where(c => c.Value != 0)], sourceId, IsTotemOwned: true);
         if (existing != null) p.Buffs.Remove(existing);
@@ -287,7 +306,7 @@ public sealed partial class BuffService : IGameTicker
         // The resist first: Element Control strikes on it, and an MVP's born buff answers both.
         if (live != null && sourceId != unit.Uid && UnitResistsControl(live, row))
         {
-            foreach (var handler in ControlResisted) await handler(unit, sourceId, row);
+            foreach (var handler in ControlResisted.Handlers) await handler(unit, sourceId, row);
             return;
         }
         if (live != null && ImmuneTo(live, row)) return;
@@ -302,11 +321,11 @@ public sealed partial class BuffService : IGameTicker
         int stackType = (int)GameData.Int(row, "_iStackType");
         int maxStack = (int)Math.Max(1, GameData.Int(row, "_iMaxStack"));
         // (inferred) Match the player path: named layer types increase piles; other types refresh.
-        int pile = existing != null && existing.ExpireMs > MonsterService.NowMs && stackType is 1 or 2 or 3 or 7
+        int pile = existing != null && existing.ExpireMs > _loop.NowMs && stackType is 1 or 2 or 3 or 7
             ? Math.Min(maxStack, existing.PileCount + 1) : 1;
         if (existing != null && existing.ConfigId != configId) { await RemoveUnitBuffAsync(unit, existing); existing = null; }
         var buff = new ActiveBuff(existing?.Guid ?? Interlocked.Increment(ref _guids), configId,
-            MonsterService.NowMs + durationMs, durationMs,
+            _loop.NowMs + durationMs, durationMs,
             [.. GameData.Pairs(row, "_kChangeAttri").Select(c => (c.Id, c.Value * pile * attributeMultiplier))], sourceId, pile,
             ShieldRemaining: Math.Max(0, shieldAmount), IsGuardianOwned: guardianOwned,
             StateOrdinal: StateFor(configId, group, guardianOwned));
@@ -320,7 +339,7 @@ public sealed partial class BuffService : IGameTicker
             changed.Property.Add(new AoIProperty { Idx = 2003, Data = ShieldAmount(unit) });
         await _world.ToUnitViewersAsync(unit, AoiAttrChange, changed);
         if (buff.Changes.Count > 0 || existing?.Changes.Count > 0 || buff.StateOrdinal > 0 || existing?.StateOrdinal > 0)
-            foreach (var handler in UnitChanged) await handler(unit);
+            foreach (var handler in UnitChanged.Handlers) await handler(unit);
     }
 
     public async Task RemoveAsync(GameSession p, ActiveBuff buff)
@@ -341,13 +360,13 @@ public sealed partial class BuffService : IGameTicker
         if (buff.StateOrdinal != 0) await RefreshControlAsync(p);
         if (buff.IsGuardianOwned && buff.ConfigId / 100 == BlindGroup) await PublishBlindAsync(p);
         if (buff.Changes.Count > 0 || buff.ShieldRemaining > 0) await _character.RefreshStatsAsync(p);
-        foreach (var handler in Changed) await handler(p);
+        foreach (var handler in Changed.Handlers) await handler(p);
     }
 
     /// <summary>31332: only a current own GUID with BuffConfig._iHandRemove may be removed (inferred server rule).</summary>
     public async Task RemoveByRequestAsync(GameSession p, ClientRemoveBuffReq req)
     {
-        var buff = p.Buffs.FirstOrDefault(b => b.Guid == req.BuffGuid && b.ExpireMs > MonsterService.NowMs);
+        var buff = p.Buffs.FirstOrDefault(b => b.Guid == req.BuffGuid && b.ExpireMs > _loop.NowMs);
         int result = buff != null && _data.Row("BuffConfig", buff.ConfigId) is { } row
             && GameData.Int(row, "_iHandRemove") != 0 ? 0 : ErrorCodes.Parameter;
         await p.SendGameAsync(ClientRemoveBuff, new ClientRemoveBuffRsp { Result = result, BuffGuid = req.BuffGuid });
@@ -375,14 +394,14 @@ public sealed partial class BuffService : IGameTicker
     /// with no time, as a permanent buff does (<see cref="Wire"/>); the server drops it after <see cref="UntilSpentBoundMs"/>.
     /// </summary>
     internal Task AddUntilSpentAsync(GameSession p, int configId, long sourceId, int? piles = null) =>
-        AddCoreAsync(p, configId, UntilSpentBoundMs, sourceId, piles, untilSpent: true);
+        AddCoreAsync(p, configId, UntilSpentBoundMs, sourceId, piles, new BuffAddOptions { UntilSpent = true });
 
     /// <summary>How many piles of a buff group a monster holds.</summary>
     internal int UnitPiles(WorldUnit unit, int buffGroup) => _unitBuffs.TryGetValue(unit.Uid, out var list)
-        ? list.Where(b => b.ExpireMs > MonsterService.NowMs && b.ConfigId / 100 == buffGroup).Sum(b => b.PileCount) : 0;
+        ? list.Where(b => b.ExpireMs > _loop.NowMs && b.ConfigId / 100 == buffGroup).Sum(b => b.PileCount) : 0;
 
     public bool HasBuffPiles(GameSession p, int buffGroup, int count) => count > 0
-        && p.Buffs.Where(b => b.ExpireMs > MonsterService.NowMs && _data.Row("BuffConfig", b.ConfigId) is { } row
+        && p.Buffs.Where(b => b.ExpireMs > _loop.NowMs && _data.Row("BuffConfig", b.ConfigId) is { } row
             && GameData.Int(row, "_iBuffID") == buffGroup).Sum(b => b.PileCount) >= count;
 
     /// <summary>Call after the cast succeeds; each partial reduction emits 31104 with its original instance GUID.</summary>
@@ -413,7 +432,7 @@ public sealed partial class BuffService : IGameTicker
                     EntityUuid = (ulong)p.Role.Id, BuffInfo = new AoIBuffInfo { AddBuffs = { info } },
                 });
                 if (buff.Changes.Count > 0) await _character.RefreshStatsAsync(p);
-                foreach (var handler in Changed) await handler(p);
+                foreach (var handler in Changed.Handlers) await handler(p);
             }
             if (count == 0) break;
         }
@@ -439,7 +458,7 @@ public sealed partial class BuffService : IGameTicker
     /// <summary>Resend only a nonempty list: LC_Buff_Component.lua takes # of the decoded list without a nil guard.</summary>
     public async Task ResendAsync(GameSession p)
     {
-        long now = MonsterService.NowMs;
+        long now = _loop.NowMs;
         foreach (var buff in p.Buffs.Where(b => b.ExpireMs <= now).ToList()) await RemoveAsync(p, buff);
         if (p.Role == null || p.Buffs.Count == 0) return;
         var all = new BuffUpdateNotify { UnitId = p.Role.Id, IsViewSync = true };
@@ -451,7 +470,7 @@ public sealed partial class BuffService : IGameTicker
     /// <summary>Called by entity creation for 31037/ENTITYSELF snapshot; buff array only when nonempty.</summary>
     public static void PopulateEntity(GameSession p, EntityBase entity)
     {
-        var live = p.Buffs.Where(b => b.ExpireMs > MonsterService.NowMs && (!b.IsPassive || b.ShowIcon)).ToList();
+        var live = p.Buffs.Where(b => b.ExpireMs > p.NowMs && (!b.IsPassive || b.ShowIcon)).ToList();
         if (live.Count > 0)
         {
             entity.BuffData = new AoIBuffInfo();
@@ -464,7 +483,7 @@ public sealed partial class BuffService : IGameTicker
 
     public bool HasForbidden(GameSession p, int ordinal) => p.ForbiddenOrdinals.Contains(ordinal)
         || (p.ImmuneDeathOffer != null && ordinal == ForbiddenState.Damage)
-        || (p.ImmuneRecoveryUntilMs > MonsterService.NowMs
+        || (p.ImmuneRecoveryUntilMs > _loop.NowMs
             && ordinal is ForbiddenState.Walk or ForbiddenState.CastSkill or ForbiddenState.NormalAttack or ForbiddenState.Damage);
 
     /// <summary>
@@ -499,7 +518,7 @@ public sealed partial class BuffService : IGameTicker
     {
         ulong status = 0, forbidden = 0, stagger = 0;
         p.ForbiddenOrdinals.Clear();
-        foreach (var buff in p.Buffs.Where(b => b.StateOrdinal is > 0 and < 33 && b.ExpireMs > MonsterService.NowMs))
+        foreach (var buff in p.Buffs.Where(b => b.StateOrdinal is > 0 and < 33 && b.ExpireMs > _loop.NowMs))
         {
             status |= 1UL << (buff.StateOrdinal - 1); // inferred beyond the directly observed Battling(16) bit.
             if (_data.Row("SpecialStatusConfig", buff.StateOrdinal) is not { } row) continue;
@@ -519,7 +538,7 @@ public sealed partial class BuffService : IGameTicker
             status |= 1UL << 24; // Invincible(25) while the 31134 choice is pending (inferred).
             forbidden |= ForbiddenMask(9);
         }
-        if (p.ImmuneRecoveryUntilMs > MonsterService.NowMs)
+        if (p.ImmuneRecoveryUntilMs > _loop.NowMs)
         {
             status |= (1UL << 24) | (1UL << 8) | (1UL << 9); // Invincible/CanNotMove/CanNotSkill.
             forbidden |= ForbiddenMask(3) | ForbiddenMask(4) | ForbiddenMask(5) | ForbiddenMask(9);
@@ -574,7 +593,7 @@ public sealed partial class BuffService : IGameTicker
 
     public void Tick(GameTime time)
     {
-        long now = MonsterService.NowMs;
+        long now = _loop.NowMs;
         // Ticks first: a periodic tick due at the expiry moment still lands before the expiry removal below.
         TickPeriodic(now);
         TickHalos(now);
@@ -621,7 +640,7 @@ public sealed partial class BuffService : IGameTicker
     /// does. As a realm job every expiry stopped the whole loop (#484: 7 334 holds in 2.5 h with six players).</param>
     private void ExpireOnce(ActiveBuff buff, string name, Func<bool> held, Func<Task> remove, GameSession? holder, WorldUnit? unit, bool runtime = false, GameSession? owner = null)
     {
-        long now = MonsterService.NowMs;
+        long now = _loop.NowMs;
         // A loop at its work limit drops the job without running it, so one that never finished is queued again.
         if (_expiring.TryGetValue(buff.Guid, out long queued) && now - queued < ExpiryRetryMs) return;
         _expiring[buff.Guid] = now;
@@ -631,7 +650,7 @@ public sealed partial class BuffService : IGameTicker
             {
                 bool live = held();
                 await remove();
-                if (live) foreach (var handler in Expired) await handler(holder, unit, buff);
+                if (live) await Expired.InvokeAsync(holder, unit, buff);
             }
             finally { _expiring.Remove(buff.Guid); }
         };

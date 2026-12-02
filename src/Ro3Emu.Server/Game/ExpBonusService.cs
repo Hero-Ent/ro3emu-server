@@ -16,14 +16,16 @@ public sealed class ExpBonusService
 {
     private readonly IOptions<ServerOptions> _options;
     private readonly ILogger<ExpBonusService>? _log;
+    private readonly TimeProvider _clock;
     private readonly string _configFilePath;
     private long _multiplier = 100;
     private DateTime _lastFileCheck = DateTime.MinValue;
     private DateTime _lastFileWriteTime = DateTime.MinValue;
     private readonly object _lock = new();
 
-    public ExpBonusService(IOptions<ServerOptions> options, ILogger<ExpBonusService>? log = null)
+    public ExpBonusService(IOptions<ServerOptions> options, ILogger<ExpBonusService>? log = null, TimeProvider? clock = null)
     {
+        _clock = clock ?? TimeProvider.System;
         _options = options;
         _log = log;
 
@@ -163,7 +165,7 @@ public sealed class ExpBonusService
 
     private void CheckFileReload()
     {
-        var now = DateTime.UtcNow;
+        var now = _clock.GetUtcNow().UtcDateTime;
         if (!HasFile || (now - _lastFileCheck).TotalSeconds < 2) return;
         _lastFileCheck = now;
 

@@ -53,7 +53,7 @@ public sealed class PetFollowGroundTests
     }
 
     private static PetFollowerActor Pet(GameSession owner, NavGrid? grid) =>
-        new(1L << 52, owner.Role!.Id, 10001, 2300440, 1, owner.Position.Clone(), owner.Face, 700, 1, grid == null ? null : _ => grid);
+        new(1L << 52, owner.Role!.Id, 10001, 2300440, 1, owner.Position.Clone(), owner.Face, 700, 1, null, grid == null ? null : _ => grid);
 
     [Fact]
     public void FollowSpotTakesTheGroundHeightNotTheOwners()

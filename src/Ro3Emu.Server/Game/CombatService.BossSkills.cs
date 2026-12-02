@@ -144,12 +144,16 @@ public sealed partial class CombatService
                 if (!BossCastCurrent(boss, serial)) return;
             }
         }
-        await BossSkillHitAsync(boss, player, role, pet, skill, serial, session, origin, center, face, show, first, options);
+        await BossSkillHitAsync(new BossSkillHit(boss, player, role, pet, skill, serial, session, origin, center, face, show, first, options));
     }
 
-    private async Task BossSkillHitAsync(MonsterUnit boss, GameSession? player, Role? role, TowerPetUnit? pet, BossSkill skill,
-        long serial, long session, Vec3 origin, Vec3 center, float face, int show, bool first, BossSkillOptions options)
+    private readonly record struct BossSkillHit(MonsterUnit Boss, GameSession? Player, Role? Role, TowerPetUnit? Pet,
+        BossSkill Skill, long Serial, long Session, Vec3 Origin, Vec3 Center, float Face, int Show, bool First,
+        BossSkillOptions Options);
+
+    private async Task BossSkillHitAsync(BossSkillHit hit)
     {
+        var (boss, player, role, pet, skill, serial, session, origin, center, face, show, first, options) = hit;
         if (!BossCastCurrent(boss, serial)) return;
         var rt = boss.BossSkills!;
         if (first)
@@ -205,7 +209,7 @@ public sealed partial class CombatService
             if (companions.Count > room) companions.RemoveRange(room, companions.Count - room);
         }
         if (skill.Area != BossSkillArea.Target)
-            foreach (var landed in BossAreaLanded) await landed(boss, skill, origin, center, face);
+            await BossAreaLanded.InvokeAsync(boss, skill, origin, center, face);
         if (victims.Count > 0)
             await MonsterSkillHitAsync(boss, skill.Row, victims, boss.Uid, session, skill.Damages ? options.DamagePercent : 0, bossDebuffsOnly: true);
         if (skill.PushEffect > 0)

@@ -49,11 +49,11 @@ public sealed partial class LifeJobService
         this._data = data; this._character = character; this._functions = functions; this._seasons = seasons;
         this._awards = awards; this._roles = roles; this._loop = loop; this._clock = clock; this._log = log;
         character.LifeItemUse = UseLifeItemAsync;
-        character.StateChanged.Add(SyncVigorChange);
-        character.ExtraAttributes.Add(FoodAttributes);
-        character.ProgressHandlers.Add(OnLevelChangedAsync);
-        character.StateChanged.Add(QueueEnergyCredit);
-        scene.Leaving.Add(CancelAsync);
+        character.StateChanged.Subscribe(SyncVigorChange);
+        character.ExtraAttributes.Subscribe(FoodAttributes);
+        character.ProgressHandlers.Subscribe(OnLevelChangedAsync);
+        character.StateChanged.Subscribe(QueueEnergyCredit); // Hero Saga: Vigor currency becomes usable Vigor (EnergyAward)
+        scene.Leaving.Subscribe(CancelAsync);
     }
 
     /// <summary>
@@ -69,7 +69,7 @@ public sealed partial class LifeJobService
         var restriction = savedRestriction is { } restrictionBytes ? DBRestrictInfo.Parser.ParseFrom(restrictionBytes) : new DBRestrictInfo();
         var runtime = savedRuntime is { } runtimeBytes ? JsonSerializer.Deserialize<RuntimeState>(runtimeBytes) ?? new() : new();
         if (!restriction.RestrictCount.ContainsKey(VigorId)) restriction.RestrictCount[VigorId] = new RestrictInfo
-        { Id = VigorId, Count = Param("VitalityInitCount", 500), LimitCount = RestrictMax(VigorId), LastRecoverTime = NowSeconds };
+        { Id = VigorId, Count = (Data.Config.PublicParams.Of(_data).VitalityInitCount ?? 500), LimitCount = RestrictMax(VigorId), LastRecoverTime = NowSeconds };
         if (!restriction.RestrictCount.ContainsKey(VigorUsesId)) restriction.RestrictCount[VigorUsesId] = new RestrictInfo
         { Id = VigorUsesId, Count = RestrictMax(VigorUsesId), LimitCount = RestrictMax(VigorUsesId) };
         Reconcile(life, restriction, runtime);
@@ -116,11 +116,9 @@ public sealed partial class LifeJobService
 
     private long NowSeconds => _clock.GetUtcNow().ToUnixTimeSeconds();
     private long Today => Day(_clock.GetLocalNow().DateTime);
-    private static long Day(DateTime now) => DateOnly.FromDateTime(now.AddHours(-5)).DayNumber;
+    private static long Day(DateTime now) => GameCalendar.GameDayOf(now).DayNumber;
     public static long DailyEnergyUsed(GameSession s, long restriction) => restriction == VigorId
-        && s.LifeRuntime.EnergyDay == Day(DateTime.Now) ? s.LifeRuntime.EnergySpent : 0;
-    private long Param(string name, long fallback) => _data.Table("PublicParamConfig").TryGetValue(name, out var v)
-        ? (long)(GameData.Number(v) ?? fallback) : fallback;
+        && s.LifeRuntime.EnergyDay == Day(s.Clock.GetLocalNow().DateTime) ? s.LifeRuntime.EnergySpent : 0;
     private long RestrictMax(int id) => _data.Row("RestrictConfig", id) is { } r ? GameData.Int(r, "_iMaxRestrictNum") : 0;
     private static RuntimeState Copy(RuntimeState r) => new()
     { EnergyDay = r.EnergyDay, EnergySpent = r.EnergySpent, PotionDay = r.PotionDay, FoodBook = r.FoodBook };
@@ -145,14 +143,14 @@ public sealed partial class LifeJobService
 
     /// <summary>Restrictions another service keeps (the Rift's RestrictConfig 1020): shown in the same 5018 map, never
     /// saved with or compared against the life restrictions.</summary>
-    public List<Func<GameSession, RestrictInfo?>> ProjectedRestrictions { get; } = [];
+    public OrderedHook<Func<GameSession, RestrictInfo?>> ProjectedRestrictions { get; } = new("LifeJobService.ProjectedRestrictions");
 
     private DBRestrictInfo RestrictView(GameSession s)
     {
         var view = s.Restrictions!.Clone();
         if (view.RestrictCount.TryGetValue(VigorId, out var vigor))
             vigor.Count = Energy(s);
-        foreach (var project in ProjectedRestrictions)
+        foreach (var project in ProjectedRestrictions.Handlers)
             if (project(s) is { } info) view.RestrictCount[info.Id] = info;
         return view;
     }
@@ -372,7 +370,7 @@ public sealed partial class LifeJobService
     {
         long held = s.Restrictions?.RestrictCount.GetValueOrDefault(VigorId)?.Count ?? 0;
         long currency = s.Progress?.Currency.GetValueOrDefault(VigorCurrencyId) ?? 0;
-        return Math.Max(held, Math.Min(Param("VitalityExtraLimit", 5000), checked(held + currency)));
+        return Math.Max(held, Math.Min((Data.Config.PublicParams.Of(_data).VitalityExtraLimit ?? 5000), checked(held + currency)));
     }
 
     /// <summary>
@@ -672,8 +670,13 @@ public sealed partial class LifeJobService
             (s.Items.Single(item => item.Guid == pair.Key).Entry, (long)pair.Value))).ToArray();
         var goods = itemGrants.Select(g => (g.Entry, g.Count)).ToArray();
         // Only gathering passes a settlement. The client shows a gained item only from 31322, its bag sync shows none (LC_DAL_Reward).
-        var received = await _character.ExchangeLockedAsync(s, payment, [], instances, popup: rewardSettlement != null, sync: false,
-            persist: tx =>
+        var received = await _character.ExchangeLockedAsync(s, new ExchangeRequest
+        {
+            Cost = payment,
+            Instances = instances,
+            Popup = rewardSettlement != null,
+            Sync = false,
+            Persist = tx =>
             {
                 tx.RoleBlob(s.Role!.Id, "lifejob", life.ToByteArray());
                 tx.RoleBlob(s.Role.Id, "life_restrict", restrict.ToByteArray());
@@ -692,14 +695,17 @@ public sealed partial class LifeJobService
                             Result = result
                         }));
             },
-            boundGoods: [.. itemGrants.Select(g => (g.Entry, g.Count, g.BindType))],
-            baseExp: baseExp, jobExp: jobExp,
-            rewardSettlement: rewardSettlement,
-            committed: () =>
+            BoundGoods = [.. itemGrants.Select(g => (g.Entry, g.Count, g.BindType))],
+            BaseExp = baseExp,
+            JobExp = jobExp,
+            RewardSettlement = rewardSettlement,
+            Committed = () =>
             {
                 s.LifeJob = life; s.Restrictions = restrict; s.LifeRuntime = runtime;
                 gatherCommitted?.Invoke();
-            }, asyncCommit: true);
+            },
+            AsyncCommit = true,
+        });
         if (received == null) return null;
         await _character.ItemsChangedAsync(s, stats: false);
         await SyncAsync(s);

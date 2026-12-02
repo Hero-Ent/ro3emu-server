@@ -59,7 +59,7 @@ public sealed partial class SiegeTests : IAsyncLifetime
         var (web, micro, game) = TestPorts.FreePorts();
         _app = ServerHost.Create([], o =>
         {
-            o.DataDir = _dataDir; o.GameDataDir = Path.Combine(RepoRoot(), "data");
+            o.DataDir = _dataDir; o.GameDataDir = Path.Combine(ClientData.RepoRoot, "data");
             o.HttpPort = web; o.MicroGatePort = micro; o.GameGatePort = game; o.PlayBook = 101; o.SeasonStart = "2026-05-19";
             o.GmAccounts = ["siegegm"];
         }, _clock);
@@ -68,14 +68,7 @@ public sealed partial class SiegeTests : IAsyncLifetime
     }
     public async Task DisposeAsync()
     {
-        await _app.StopAsync(); await _app.DisposeAsync(); Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-        try { Directory.Delete(_dataDir, true); } catch (IOException) { }
-    }
-    private static string RepoRoot()
-    {
-        for (var p = new DirectoryInfo(AppContext.BaseDirectory); p != null; p = p.Parent)
-            if (File.Exists(Path.Combine(p.FullName, "Ro3Emu.slnx"))) return p.FullName;
-        throw new DirectoryNotFoundException();
+        await _app.StopAsync(); await _app.DisposeAsync(); try { Directory.Delete(_dataDir, true); } catch (IOException) { }
     }
     private async Task<BotClient> Bot(string name, bool create = true)
     {
@@ -322,7 +315,7 @@ public sealed partial class SiegeTests : IAsyncLifetime
             await defense.SendGameAsync(MsgId.SceneLoaded, new SceneLoadedReq { SceneId = returned.SceneEntry });
             Assert.Equal(0, (await Next(defense, MsgId.SceneLoaded, SceneLoadedResp.Parser)).Result);
             await Next(defense, MsgId.EntitySelf, EntitySelf.Parser);
-            // CombatService's action tail uses MonsterService.NowMs (real time), not this test's window clock.
+            // CombatService's action tail uses DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() (real time), not this test's window clock.
             await Task.Delay(1200);
             // The crystal falls in the Crystal stage: after Prepare, the gate and the inner city's three guardians.
             _clock.Set(_siege.Start + 301);
@@ -371,10 +364,11 @@ public sealed partial class SiegeTests : IAsyncLifetime
                 cancelled.TrySetResult((cast, target.Dead));
                 return Task.CompletedTask;
             };
+            IDisposable? captureSub = null, cancelSub = null;
             await OnLoop(() =>
             {
-                combat.BeforeLethalPublication.Insert(0, captureLethalCast);
-                combat.Killed.Insert(0, cancelAfterLethal);
+                captureSub = combat.BeforeLethalPublication.Subscribe(captureLethalCast, order: -1000);
+                cancelSub = combat.Killed.Subscribe(cancelAfterLethal, order: -1000);
                 return Task.CompletedTask;
             });
             SiegeDungeonResultNtf result;
@@ -388,12 +382,8 @@ public sealed partial class SiegeTests : IAsyncLifetime
             }
             finally
             {
-                await OnLoop(() =>
-            {
-                combat.Killed.Remove(cancelAfterLethal);
-                combat.BeforeLethalPublication.Remove(captureLethalCast);
-                return Task.CompletedTask;
-            });
+                cancelSub?.Dispose();
+                captureSub?.Dispose();
             }
             var (cancelledCast, crystalWasDead) = await cancelled.Task.WaitAsync(Wait);
             Assert.NotNull(cancelledCast);
@@ -432,8 +422,7 @@ public sealed partial class SiegeTests : IAsyncLifetime
             var after = JsonSerializer.Deserialize<MailService.Mailbox>(Service<RoleStore>().LoadMailbox(defenseRole)!)!;
             Assert.Single(after.Letters, m => m.DeliveryKey.StartsWith("siege:"));
         }
-        await _app.StopAsync(); await _app.DisposeAsync(); Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-        await StartAsync();
+        await _app.StopAsync(); await _app.DisposeAsync(); await StartAsync();
         await using var returning = await Bot("SiegeDefender", create: false);
         Assert.Equal(winningGuild, Service<TerritoryWarsService>().OwnerOf(1));
         var fullSiege = await Next(returning, 5020, DBRoleSiegeDataIncrement.Parser, d => d.SyncAllMark);

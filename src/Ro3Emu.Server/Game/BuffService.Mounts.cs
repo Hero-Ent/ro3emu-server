@@ -37,7 +37,7 @@ public sealed partial class BuffService
         if (changed)
         {
             await _character.RefreshStatsAsync(p);
-            foreach (var handler in Changed) await handler(p);
+            await Changed.InvokeAsync(p);
         }
     }
 }

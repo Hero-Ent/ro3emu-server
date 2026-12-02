@@ -16,6 +16,7 @@ namespace Ro3Emu.Server.Game;
 /// </summary>
 public sealed class GvgSimService
 {
+    private readonly TimeProvider _clock;
     private const int GuildCap = 80, DefaultPerSide = 70, DefaultCity = 1001;
     private const string Usage = "iniciar [porLado] [cidade] [minha=atacante|minha=defensor] | parar | status | entrar atacante|defensor | " +
         "maquina canhao|veiculo | puxar <quantidade> [minha|atacante|defensor|idGuilda]";
@@ -56,8 +57,9 @@ public sealed class GvgSimService
     private int _approving;
 
     public GvgSimService(FakePlayerService fakes, GmCommands gm, GuildService guilds, GameLoop loop, SessionRegistry sessions,
-        ILogger<GvgSimService> log)
+        ILogger<GvgSimService> log, TimeProvider clock)
     {
+        _clock = clock;
         _fakes = fakes;
         _gm = gm;
         _guilds = guilds;
@@ -347,7 +349,7 @@ public sealed class GvgSimService
         long attack, defense;
         lock (_sync) { running = _running; attack = _attack; defense = _defense; }
         string Side(long id) => id == 0 ? "-" : _guilds.GuildFacts(id) is { } f ? $"{f.Name} #{id} ({f.Members}/{f.Max})" : $"#{id}";
-        string bots = _warStatus.Length == 0 ? "" : $" | fake players ({(DateTime.UtcNow - _warStatusAt).TotalSeconds:F0}s atras): {_warStatus}";
+        string bots = _warStatus.Length == 0 ? "" : $" | fake players ({(_clock.GetUtcNow().UtcDateTime - _warStatusAt).TotalSeconds:F0}s atras): {_warStatus}";
         string process = _fakes.ProcessRunning ? "" : " | processo de fake players parado";
         return $"Guerra simulada: {(running ? "em andamento" : _starting ? "preparando" : "parada")}, cidade {_city}, " +
             $"atacante {Side(attack)}, defensor {Side(defense)}{bots}{process}";
@@ -372,12 +374,12 @@ public sealed class GvgSimService
                 return;
             case "@warstatus":
                 _warStatus = line.Length > 11 ? line[11..] : "";
-                _warStatusAt = DateTime.UtcNow;
+                _warStatusAt = _clock.GetUtcNow().UtcDateTime;
                 return;
             case "@warfail" when parts.Length >= 4:
                 // One note per kind of failure a minute, to the GM who started the war.
                 string key = parts[2] + " " + parts[3];
-                var now = DateTime.UtcNow;
+                var now = _clock.GetUtcNow().UtcDateTime;
                 if (_failNotes.TryGetValue(key, out var last) && now - last < TimeSpan.FromMinutes(1)) return;
                 _failNotes[key] = now;
                 _log.LogInformation("Guild war: {Line}", line);

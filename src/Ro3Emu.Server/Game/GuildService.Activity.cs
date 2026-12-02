@@ -40,16 +40,8 @@ public sealed partial class GuildService
     private bool _depositHooked;
 
     /// <summary>Monday 05:00 local of this week, unix seconds (the guild activity reset, UITips 17019).</summary>
-    private long WeekStart
-    {
-        get
-        {
-            var local = clock.GetLocalNow();
-            var day = local.AddHours(-5).Date;
-            int sinceMonday = ((int)day.DayOfWeek + 6) % 7;
-            return new DateTimeOffset(day.AddDays(-sinceMonday).AddHours(5), local.Offset).ToUnixTimeSeconds();
-        }
-    }
+    private long WeekStart => GameCalendar.WeekStart(clock).ToUnixTimeSeconds();
+    private long PreviousWeekStart => GameCalendar.PreviousWeekStart(clock).ToUnixTimeSeconds();
 
     // ------------------------------------------------------------------ weekly views and roll
 
@@ -57,18 +49,18 @@ public sealed partial class GuildService
     /// <summary>This week's Guild Activity of a committed guild (the 1031 leaderboard).</summary>
     internal long WeekActivityOf(GuildStore.State g) => CurActivity(g);
     private long LastWeekActivity(GuildStore.State g) => g.ActivityWeek == WeekStart ? g.LastWeekActivity
-        : g.ActivityWeek == WeekStart - Week ? g.CurActivity : 0;
+        : g.ActivityWeek == PreviousWeekStart ? g.CurActivity : 0;
     /// <summary>The guild's Guild Activity of the last finished week (Guild League registration, GuildLeagueActive).</summary>
     internal long LastWeekActivityOf(GuildStore.State g) => LastWeekActivity(g);
     private long LastWeekActivity(GuildStore.State g, GuildStore.Member m) => g.ActivityWeek == WeekStart ? m.LastWeekActivity
-        : g.ActivityWeek == WeekStart - Week ? m.WeekActivity : 0;
+        : g.ActivityWeek == PreviousWeekStart ? m.WeekActivity : 0;
 
     /// <summary>Moves this week to last week once the week has turned. True when it changed the guild.</summary>
     private bool RollActivity(GuildStore.State g)
     {
         long week = WeekStart;
         if (g.ActivityWeek == week) return false;
-        bool previous = g.ActivityWeek == week - Week;
+        bool previous = g.ActivityWeek == PreviousWeekStart;
         g.LastWeekActivity = previous ? g.CurActivity : 0;
         g.CurActivity = 0;
         foreach (var m in g.Members.Values)
@@ -89,7 +81,7 @@ public sealed partial class GuildService
     {
         if (_depositHooked) return;
         _depositHooked = true;
-        character.StateChanged.Add(s =>
+        character.StateChanged.Subscribe(s =>
         {
             if (s.Role == null || s.Progress is not { } p || !GuildCurrencies.Any(c => p.Currency.GetValueOrDefault(c) > 0)
                 || store.ForRole(s.Role.Id) == null || !_depositQueued.Add(s)) return;
@@ -228,9 +220,9 @@ public sealed partial class GuildService
         if (m.EnterTime / 1000 >= WeekStart) return [];
         var guildRow = Salary(1, LastWeekActivity(g));
         long ageWeeks = (NowMs() - g.CreateTime) / (Week * 1000);
-        if (ageWeeks < Setting("GuildSpecialWeekActiveTime", 2)[0])
+        if (ageWeeks < (Data.Config.GuildSettings.Of(data).GuildSpecialWeekActiveTime ?? 2))
         {
-            long protectedId = Setting("GuildSpecialWeekActiveLevel", 2)[0];
+            long protectedId = (Data.Config.GuildSettings.Of(data).GuildSpecialWeekActiveLevel ?? 2);
             if (guildRow is not { } r || GameData.Int(r, "_iServerRate") > protectedId)
                 guildRow = data.Table("GuildSalaryConfig").Values.Where(x => GameData.Int(x, "_iType") == 1
                     && GameData.Int(x, "_iServerRate") == protectedId).Select(x => (JsonElement?)x).FirstOrDefault() ?? guildRow;

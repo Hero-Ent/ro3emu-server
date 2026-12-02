@@ -38,7 +38,7 @@ public sealed class ActivityAdventuresTests : IAsyncLifetime
         _app = ServerHost.Create([], o =>
         {
             o.DataDir = _dataDir;
-            o.GameDataDir = Path.Combine(RepoRoot(), "data");
+            o.GameDataDir = Path.Combine(ClientData.RepoRoot, "data");
             o.HttpPort = httpPort;
             o.MicroGatePort = microPort;
             o.GameGatePort = gamePort;
@@ -53,7 +53,6 @@ public sealed class ActivityAdventuresTests : IAsyncLifetime
     {
         await _app.StopAsync();
         await _app.DisposeAsync();
-        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         try { Directory.Delete(_dataDir, true); } catch (IOException) { }
     }
 
@@ -726,7 +725,7 @@ public sealed class ActivityAdventuresTests : IAsyncLifetime
         var loop = _app.Services.GetRequiredService<GameLoop>();
         var owners = _app.Services.GetRequiredService<Ro3Emu.Server.Game.Ownership.OwnerRegistry>();
         var combat = _app.Services.GetRequiredService<CombatService>();
-        var award = combat.Killed.Single(h => h.Target is NewActivityService);
+        var award = combat.Killed.Handlers.Single(h => h.Target is NewActivityService);
         var monster = _app.Services.GetRequiredService<Ro3Emu.Server.Maps.World>().Map(session.WorldScene)
             .Units.OfType<Ro3Emu.Server.Maps.MonsterUnit>().First();
         long guid = session.Items.Single(i => i.Entry == 1112001).Guid;
@@ -974,6 +973,7 @@ public sealed class ActivityAdventuresTests : IAsyncLifetime
                 && session.ItemCds.GetValueOrDefault(1112001) > 0
                 && session.ItemCds[1112001] == session.BagState.Info.ItemCds?.Data.GetValueOrDefault(1112001);
         }
+        IDisposable? observeSub = null;
         await FixtureOwned("treasure shortcut active fixture", () =>
         {
             var item = session.Items.Single(i => i.Guid == guid);
@@ -984,7 +984,7 @@ public sealed class ActivityAdventuresTests : IAsyncLifetime
             var row = System.Text.Json.Nodes.JsonNode.Parse(table["1112001"].GetRawText())!;
             row["_iCD"] = 60000;
             table["1112001"] = System.Text.Json.JsonSerializer.SerializeToElement(row);
-            character.StateChanged.Add(Observe);
+            observeSub = character.StateChanged.Subscribe(Observe);
             return Task.CompletedTask;
         });
         try
@@ -1010,7 +1010,7 @@ public sealed class ActivityAdventuresTests : IAsyncLifetime
         }
         finally
         {
-            await loop.InvokeAsync(() => { character.StateChanged.Remove(Observe); return Task.CompletedTask; });
+            await loop.InvokeAsync(() => { observeSub?.Dispose(); return Task.CompletedTask; });
         }
     }
 
@@ -1367,13 +1367,6 @@ public sealed class ActivityAdventuresTests : IAsyncLifetime
             .Sum(i => i.Entry == 1111001 ? i.Stack : 0));
         if (delete) Assert.Null(roles.Get(aliceId));
         else await relog!.DisposeAsync();
-    }
-
-    private static string RepoRoot()
-    {
-        var path = new DirectoryInfo(AppContext.BaseDirectory);
-        while (path != null && !Directory.Exists(Path.Combine(path.FullName, "data", "config"))) path = path.Parent;
-        return path?.FullName ?? throw new DirectoryNotFoundException("Repository data/config");
     }
 
     /// <summary>A dig that disturbs the Drake boss (TreasureHuntResultRateConfig 5) announces ChatConfig 401 to everyone

@@ -12,7 +12,7 @@ namespace Ro3Emu.Server.Game;
 /// 83220 pays RefiningSeasonTable._kDeplete and rolls _kAttrsId, 83221 activates one offered group,
 /// and 83222 discards the offer. The group effects come from RefiningSeasonAttrConfig._kAttrs.
 /// </summary>
-public sealed class SeasonRefineService
+public sealed partial class SeasonRefineService
 {
     public const uint SeasonRefineSync = 5023, Recast = 83220, SelectAttr = 83221, GiveUp = 83222;
 
@@ -25,12 +25,12 @@ public sealed class SeasonRefineService
     public SeasonRefineService(GameData data, CharacterService character, RoleStore roles, EquipmentService equipment,
         ILogger<SeasonRefineService> log)
     {
-        equipment.Refined.Add(OnRefinedAsync);
+        equipment.Refined.Subscribe(OnRefinedAsync);
         this._data = data;
         this._character = character;
         this._roles = roles;
         this._log = log;
-        character.ExtraAttributes.Add(ActiveAttributes);
+        character.ExtraAttributes.Subscribe(ActiveAttributes);
     }
 
     /// <summary>Load before the first character stat snapshot; the active groups are part of that snapshot.</summary>
@@ -148,9 +148,15 @@ public sealed class SeasonRefineService
             foreach (int group in offered) slot.CanSelectedAttr[group] = 0;
             var economy = _character.ProgressionEconomy(session, "cd13c/season-refine-recast", cost!, [],
                 new { req.EquipType, req.RefineId, Offers = offered.ToArray() });
-            var paid = await _character.ExchangeLockedAsync(session, cost!, [], popup: false, sync: false,
-                persist: tx => { tx.RoleBlob(session.Role!.Id, "season_refine", next.ToByteArray()); tx.WithEconomy(economy); },
-                committed: () => session.SeasonRefine = next, asyncCommit: true);
+            var paid = await _character.ExchangeLockedAsync(session, new ExchangeRequest
+            {
+                Cost = cost!,
+                Popup = false,
+                Sync = false,
+                Persist = tx => { tx.RoleBlob(session.Role!.Id, "season_refine", next.ToByteArray()); tx.WithEconomy(economy); },
+                Committed = () => session.SeasonRefine = next,
+                AsyncCommit = true,
+            });
             if (paid == null) result = _character.ShortageOf(session, cost!); // (inferred) ordinary item/currency shortage codes.
             else
             {

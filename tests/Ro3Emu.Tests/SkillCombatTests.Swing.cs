@@ -43,9 +43,9 @@ public sealed partial class SkillCombatTests
         Assert.Equal(0, (await Next(alice, CombatService.UseSkill, CastSkillRsp.Parser)).Result);
         long end = await Loop.InvokeAsync(() => Task.FromResult(
             session.SkillCast!.StartMs + session.SkillCast.ChantMs + session.SkillCast.ActionMs));
-        long wait = end - CombatService.SwingJitterMs + 40 - MonsterService.NowMs;
+        long wait = end - CombatService.SwingJitterMs + 40 - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         if (wait > 0) await Task.Delay(TimeSpan.FromMilliseconds(wait));
-        Assert.True(MonsterService.NowMs < end, "the test ran past the swing; nothing left to check");
+        Assert.True(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < end, "the test ran past the swing; nothing left to check");
         await alice.SendGameAsync(CombatService.UseSkill, new CastSkillReq { SkillId = NoviceAttack, TargetId = target.Uid });
         Assert.Equal(0, (await Next(alice, CombatService.UseSkill, CastSkillRsp.Parser)).Result);
         long next = await Loop.InvokeAsync(() => Task.FromResult(session.SkillCast!.StartMs));
@@ -103,11 +103,11 @@ public sealed partial class SkillCombatTests
     /// <summary>A second press in the middle of the swing is not refused: it is answered once the swing ends.</summary>
     private static async Task PressIsHeldUntilTheSwingEndsAsync(BotClient bot, int skillId, long targetId, long end)
     {
-        Assert.True(MonsterService.NowMs < end - CombatService.SwingJitterMs, "the test ran past the swing; nothing left to check");
+        Assert.True(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < end - CombatService.SwingJitterMs, "the test ran past the swing; nothing left to check");
         await bot.SendGameAsync(CombatService.UseSkill, new CastSkillReq { SkillId = skillId, TargetId = targetId });
         Assert.Equal(0, (await Next(bot, CombatService.UseSkill, CastSkillRsp.Parser)).Result);
-        Assert.True(MonsterService.NowMs >= end - CombatService.SwingJitterMs,
-            $"the held press was cast {end - MonsterService.NowMs} ms before the swing ended");
+        Assert.True(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= end - CombatService.SwingJitterMs,
+            $"the held press was cast {end - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()} ms before the swing ended");
     }
 
     /// <summary>LC_Skill_RunTimeContext.SkillCanInterrupted: the running skill decides, not _bCancelCast of the next one.</summary>
@@ -135,7 +135,7 @@ public sealed partial class SkillCombatTests
 
         // Before Bash's interrupt time a swing does not get in: the press is held (CombatService.QueueCast, as the client
         // holds one for PublicParamConfig MaxCacheSkillTime) and cast once Bash gives way.
-        Assert.True(MonsterService.NowMs < start + 400 - CombatService.SwingJitterMs, "the test ran past the interrupt time; nothing left to check");
+        Assert.True(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < start + 400 - CombatService.SwingJitterMs, "the test ran past the interrupt time; nothing left to check");
         Assert.Equal(0, await Cast(SwordAttack));
         long swing = await Loop.InvokeAsync(() => Task.FromResult(session.SkillCast!.StartMs));
         Assert.True(swing >= start + 400 - CombatService.SwingJitterMs, $"the swing cut Bash {start + 400 - swing} ms before its interrupt time");

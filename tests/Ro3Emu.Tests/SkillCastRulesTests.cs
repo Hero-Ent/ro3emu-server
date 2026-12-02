@@ -136,10 +136,10 @@ public sealed partial class SkillCombatTests
         Assert.Null(await Loop.InvokeAsync(() => Task.FromResult(monster.Target))); // an ordinary monster does not see it
         await Loop.InvokeAsync(async () =>
         {
-            for (int i = 0; i < 2; i++) foreach (var handler in Combat.TakenAsync) await handler(monster, s, 10);
+            for (int i = 0; i < 2; i++) foreach (var handler in Combat.TakenAsync.Handlers) await handler(monster, s, 10);
         });
         Assert.Contains(await BuffsOf(s), b => b.ConfigId == 1500610);
-        await Loop.InvokeAsync(async () => { foreach (var handler in Combat.TakenAsync) await handler(monster, s, 10); });
+        await Loop.InvokeAsync(async () => { foreach (var handler in Combat.TakenAsync.Handlers) await handler(monster, s, 10); });
         Assert.DoesNotContain(await BuffsOf(s), b => b.ConfigId == 1500610);
         Assert.False(await Loop.InvokeAsync(() => Task.FromResult(Combat.Stealthed(s))));
     }

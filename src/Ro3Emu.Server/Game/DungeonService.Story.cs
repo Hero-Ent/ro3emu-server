@@ -172,14 +172,14 @@ public sealed partial class DungeonService
         var fall = new MovementChangeNtf
         {
             Uid = s.Role.Id, TransType = MovementTransitionType.MoveTransFallDown,
-            MovementInfo = new MovementInfo { Pos = pos, Face = s.Face, ServerTime = MonsterService.NowMs },
+            MovementInfo = new MovementInfo { Pos = pos, Face = s.Face, ServerTime = _loop.NowMs },
         };
         double drop = Math.Max(0, s.Position.Y - to.Y);
         a.FallMs = Math.Max(a.FallMs, (int)Math.Ceiling(Math.Sqrt(2 * drop / FallGravity) * 1000));
         await s.SendGameAsync(GameAoiSink.MovementChange, fall);
         s.PreviousPosition = s.Position;
         s.Position = pos;
-        s.LastWalkUtc = DateTime.UtcNow;
+        s.LastWalkUtc = s.UtcNow;
         s.Walking = false;
         await _world.MoveAsync(s, new WalkReq { Pos = pos, Face = s.Face, BStop = true, SpeedRate = 1 }, movement: fall);
     }
@@ -225,7 +225,7 @@ public sealed partial class DungeonService
         {
             SrcID = s.Role.Id, SkillID = (int)skill, TargetId = s.Role.Id, TargetPos = s.Position.Clone(), Face = s.Face,
             SessionId = Interlocked.Increment(ref _cueSession), SkillMs = (int)Math.Clamp(row.ActionTime, 0, 60000),
-            StartTime = MonsterService.NowMs, PlayAct = true,
+            StartTime = _loop.NowMs, PlayAct = true,
         });
     }
 

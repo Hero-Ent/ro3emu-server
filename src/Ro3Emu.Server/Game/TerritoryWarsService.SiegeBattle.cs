@@ -15,10 +15,10 @@ public sealed partial class TerritoryWarsService
 
     /// <summary>After a committed siege settlement, per loaded participant: role, personal score, whether its guild
     /// won (quest target 106611). Listeners post their work.</summary>
-    public List<Action<long, long, bool>> SiegeSettled { get; } = [];
+    public SyncHook<long, long, bool> SiegeSettled { get; } = new("TerritoryWarsService.SiegeSettled");
     /// <summary>After a committed territory battle settlement, per loaded participant: role and round (1 Stronghold,
     /// 2 and later Regional Capital). Listeners post their work.</summary>
-    public List<Action<long, int>> BattleSettled { get; } = [];
+    public SyncHook<long, int> BattleSettled { get; } = new("TerritoryWarsService.BattleSettled");
 
     public sealed class SiegeRunState
     {
@@ -101,7 +101,7 @@ public sealed partial class TerritoryWarsService
             { await Send(s, 30400, new EnterDungeonRsp { Result = ErrorCodes.TerritoryWarClosed }); return true; }
             if (s.Role == null || s.Progress == null || s.Dead || s.SceneLoading || s.InstanceId != 0)
             { await Send(s, 30400, new EnterDungeonRsp { Result = ErrorCodes.Parameter }); return true; }
-            if (!_functions.IsOpen(s, 67))
+            if (!_functions.IsOpen(s, SiegeFunction))
             { await Send(s, 30400, new EnterDungeonRsp { Result = ErrorCodes.FeatureUnavailable }); return true; }
             long guild = Own(s)?.Id ?? 0;
             if (guild == 0)
@@ -360,9 +360,9 @@ public sealed partial class TerritoryWarsService
             if (lethal)
             {
                 attacker.Kills++; attacker.Score++; // (inferred) one point per player kill.
-                helpers = SiegeAssists(battle, attacker.Id, defender.Id, MonsterService.NowMs);
+                helpers = SiegeAssists(battle, attacker.Id, defender.Id, _loop.NowMs);
             }
-            else if (amount > 0) SiegeHit(battle, attacker.Id, defender.Id, MonsterService.NowMs);
+            else if (amount > 0) SiegeHit(battle, attacker.Id, defender.Id, _loop.NowMs);
             await SaveAsync(state);
             if (lethal) SiegeTrack(battle, helpers.Append(attacker.Id));
             if (lethal) await SiegePlayerStatisticsAsync(battle, helpers.Append(attacker.Id));
@@ -483,7 +483,8 @@ public sealed partial class TerritoryWarsService
             foreach (var p in recipients)
             {
                 bool win = p.Guild == winner;
-                int template = (int)Param(win ? "SiegeWinMailId" : "SiegeLoseMailId", win ? 10500 : 10501);
+                var pp = Data.Config.PublicParams.Of(_data);
+                int template = (int)(win ? pp.SiegeWinMailId ?? 10500 : pp.SiegeLoseMailId ?? 10501);
                 // SiegeConfig selects the city's player award; the royal city matches the
                 // win/loss mail template awards, while senior cities select group 30093.
                 int award = _data.Row("SiegeConfig", run.City) is { } row ? (int)GameData.Int(row,
@@ -498,7 +499,7 @@ public sealed partial class TerritoryWarsService
         }
         PublishCommitted(next);
         foreach (var p in recipients)
-            foreach (var handler in SiegeSettled)
+            foreach (var handler in SiegeSettled.Handlers)
                 try { handler(p.Id, p.Score, p.Guild == winner); }
                 catch (Exception e) { _log.LogError(e, "Siege settlement hook failed for role {Role}", p.Id); }
         foreach (var p in recipients)

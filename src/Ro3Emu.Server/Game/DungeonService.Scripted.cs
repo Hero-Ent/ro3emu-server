@@ -77,7 +77,7 @@ public sealed partial class DungeonService
         public override void Tick(MapInstance map, GameTime time)
         {
             if (_endMs == 0) return;
-            long now = MonsterService.NowMs;
+            long now = NowMs;
             float t = Math.Clamp((now - _startMs) / (float)(_endMs - _startMs), 0f, 1f);
             X = _fromX + (_toX - _fromX) * t;
             Y = _fromY + (_toY - _fromY) * t;
@@ -105,7 +105,7 @@ public sealed partial class DungeonService
                 // whose 32700 the live client sends): no born time, so it never enters a born state. A monster-type actor
                 // keeps it, as MonsterUnit does.
                 Face = Face, State = EntityState.Alive, BornTimeMs = EntityType == 2 ? 0 : BornMs,
-                NotifyType = EntityBase.Types.NotifyType.All, MovementInfo = Movement(MonsterService.NowMs),
+                NotifyType = EntityBase.Types.NotifyType.All, MovementInfo = Movement(NowMs),
             };
             if (Template is { } t)
                 foreach (var (idx, value) in new (long, long)[] { (AttributeId.MaxHp, t.MaxHp), (AttributeId.Hp, t.MaxHp), (2002, t.Level), (AttributeId.Speed, t.SpeedCm),
@@ -250,7 +250,7 @@ public sealed partial class DungeonService
             Uid = SceneActorUidBase | Interlocked.Increment(ref _sceneActorSerial), SceneEntry = a.Plan.SceneEntry,
             InstanceId = a.Room.Id, X = at.X, Y = at.Y, Z = at.Z, Face = at.Face, NpcId = npcId, Point = point,
             EntityType = type, Camp = GameData.Int(row, "_iCamp"), Name = type == 2 ? _data.TextOf(row, "_kName") : "",
-            Template = type == 1 ? _monsters.Template(npcId) : null, BornMs = MonsterService.NowMs,
+            Template = type == 1 ? _monsters.Template(npcId) : null, BornMs = _loop.NowMs,
             SpeedCm = (int)npc.Speed, Vehicle = npc.NPCSubType == VehicleSubType,
         };
     }

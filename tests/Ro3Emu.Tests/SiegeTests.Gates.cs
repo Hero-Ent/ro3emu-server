@@ -224,7 +224,7 @@ public sealed partial class SiegeTests
             await attack.SendGameAsync(CombatService.SkillInterrupt, new SkillInterruptReq());
             await Next(attack, CombatService.SkillInterrupt, SkillInterruptResp.Parser);
             // A swing cancelled by a move holds the next one (CombatService.CancelCastAsync).
-            while (MonsterService.NowMs < a.SwingLockUntilMs) await Task.Delay(20);
+            while (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < a.SwingLockUntilMs) await Task.Delay(20);
             await OnLoop(() => Service<SceneService>().TeleportInMapAsync(a, new MapPoint(m.X + 1.5f, m.Y, m.Z, 270)));
             await attack.SendGameAsync(CombatService.UseSkill, new CastSkillReq { SkillId = 1000001, TargetId = m.Uid });
             Assert.Equal(0, (await Next(attack, CombatService.UseSkill, CastSkillRsp.Parser)).Result);
@@ -282,7 +282,7 @@ public sealed partial class SiegeTests
         var a = Session(attack);
         float y = run.Objects[GatePoint].Y;
         Vec3 At(float x, float z) => new() { X = x, Y = y, Z = z };
-        bool SkillBlocked(Vec3 from, Vec3 to) => Service<CombatService>().SkillLineBlocked!(a, null, from, to);
+        bool SkillBlocked(Vec3 from, Vec3 to) => Service<CombatService>().IsSkillLineBlocked(a, null, from, to);
         bool WalkBlocked(Vec3 from, Vec3 to) => Service<SceneService>().WalkBlocked!(a, from, to);
 
         // Prepare: the attackers' camp, the gateway's two gate walls, the ladder ends, barricades and fortresses.
@@ -325,7 +325,7 @@ public sealed partial class SiegeTests
         var run = Run(attack);
         var a = Session(attack);
         var data = Service<Ro3Emu.Server.Data.GameData>();
-        long Hit(MonsterUnit m, int skill, long damage) => Service<CombatService>().DamageAdjusters.Aggregate(damage,
+        long Hit(MonsterUnit m, int skill, long damage) => Service<CombatService>().DamageAdjusters.Handlers.Aggregate(damage,
             (d, adjust) => adjust(a, m, Ro3Emu.Server.Data.Config.SkillConfig.Get(data, skill)!.Value.Row,
                 DamageHitResult.Normal, d));
 

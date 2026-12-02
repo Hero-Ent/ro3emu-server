@@ -19,6 +19,7 @@ namespace Ro3Emu.Server.Game;
 /// </summary>
 public sealed partial class TimedBattleService
 {
+    public const int RiftFunction = 95;
     /// <summary>
     /// PublicParamConfig.OnePieceExtraRewardRestric: RestrictConfig 1020, 10 with _iRecoverType 1 (PBRestrictRecoverType
     /// Daily). Its count is what is left: the dialog, vault and prepare panel show it as "Reward Count"; at 0 the clear
@@ -85,7 +86,7 @@ public sealed partial class TimedBattleService
             : !session.ActivitiesReady ? ErrorCodes.FeatureUnavailable
             : MonsterService.Distance(session.Position.X, session.Position.Z, stone.Point.X, stone.Point.Z) > 10f
                 ? ErrorCodes.NpcTooFar
-            : session.Progress?.Level < 44 || !_schedule.IsOpen(200) || !_functions.IsOpen(session, 95)
+            : session.Progress?.Level < 44 || !_schedule.IsOpen(200) || !_functions.IsOpen(session, RiftFunction)
                 ? ErrorCodes.FeatureUnavailable
             : session.InstanceId != 0 || _treasure.ContainsKey(session) || _riftVotes.ContainsKey(session) ? ErrorCodes.DungeonBusy
             : stone.Challenger != null ? ErrorCodes.RiftStoneTaken : 0;
@@ -101,7 +102,7 @@ public sealed partial class TimedBattleService
             ? await owners.EnterAsync("timed battle onepiece info", [ReservationKey.Role(session.Role.Id)]) : null;
         if (session.Owner != null) scope?.Context.Pin(session.Owner);
         var (start, end) = TreasureWindow();
-        bool open = session.Progress?.Level >= 44 && _schedule.IsOpen(200) && _functions.IsOpen(session, 95) && _riftRound >= 0;
+        bool open = session.Progress?.Level >= 44 && _schedule.IsOpen(200) && _functions.IsOpen(session, RiftFunction) && _riftRound >= 0;
         var response = new HiddenTreasureRoundInfoResp
         {
             Result = session.Role == null ? ErrorCodes.Parameter : 0,
@@ -141,28 +142,22 @@ public sealed partial class TimedBattleService
     /// </summary>
     private IEnumerable<(int Item, long Restrict)> RiftVaultItems()
     {
-        var table = _data.Table("PublicParamConfig");
-        foreach (var key in new[] { "OnePieceRewardPreview1", "OnePieceRewardPreview2" })
-            if (table.TryGetValue(key, out var pair) && pair.ValueKind == JsonValueKind.Array && pair.GetArrayLength() == 2
-                && GameData.Number(pair[0]) is { } item && GameData.Number(pair[1]) is { } restrict)
-                yield return ((int)item, (long)restrict);
-        if (PublicValue("OnePieceMapBoxId") is > 0 and var box) yield return ((int)box, PublicValue("OnePieceMapBoxReId"));
+        var p = Data.Config.PublicParams.Of(_data);
+        if (p.OnePieceRewardPreview1 is { Length: 2 } first) yield return ((int)first[0], first[1]);
+        if (p.OnePieceRewardPreview2 is { Length: 2 } second) yield return ((int)second[0], second[1]);
+        if (p.OnePieceMapBoxId is > 0 and var box) yield return ((int)box, p.OnePieceMapBoxReId ?? 0);
     }
 
     private long RiftRestrictMax(long id) => _data.Row("RestrictConfig", id) is { } row ? GameData.Int(row, "_iMaxRestrictNum") : 0;
 
     /// <summary>The restriction day turns at 05:00 like the To-Do and life restrictions (inferred), as a DateOnly day number.</summary>
-    private long RiftDay() =>
-        DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(_time.GetUtcNow(), _time.LocalTimeZone).DateTime.AddHours(-5)).DayNumber;
+    private long RiftDay() => GameCalendar.CurrentDayNumber(_time);
 
     /// <summary>The day number of the week's Monday (inferred week start).</summary>
-    private static long RiftWeek(long day) => day - ((int)DateOnly.FromDayNumber((int)day).DayOfWeek + 6) % 7;
+    private static long RiftWeek(long day) => GameCalendar.MondayDayNumber(day);
 
-    private long RiftDayStart(long day)
-    {
-        var local = DateOnly.FromDayNumber((int)day).ToDateTime(new TimeOnly(5, 0));
-        return new DateTimeOffset(local, _time.LocalTimeZone.GetUtcOffset(local)).ToUnixTimeSeconds();
-    }
+    private long RiftDayStart(long day) =>
+        GameCalendar.DayStartOf(DateOnly.FromDayNumber((int)day), _time.LocalTimeZone).ToUnixTimeSeconds();
 
     /// <summary>
     /// RestrictInfo1020 in the 5018 map (LC_DAL_Restrict, LC_RestrictHelper.GetRestrictCount): the extra awards left
@@ -187,7 +182,7 @@ public sealed partial class TimedBattleService
     /// <summary>83350 for the player's current map: the tracker's "Remaining on the current channel" and its countdown.</summary>
     private async Task SendOnePieceMapAsync(GameSession session)
     {
-        bool open = session.Progress?.Level >= 44 && _schedule.IsOpen(200) && _functions.IsOpen(session, 95) && _riftRound >= 0;
+        bool open = session.Progress?.Level >= 44 && _schedule.IsOpen(200) && _functions.IsOpen(session, RiftFunction) && _riftRound >= 0;
         await session.SendGameAsync(OnePieceMap, new HiddenTreasureMapInfoNotify
         {
             RoundState = open ? EHiddenTreasureRoundState.Open : EHiddenTreasureRoundState.NotOpen,
@@ -220,9 +215,8 @@ public sealed partial class TimedBattleService
     private (int Min, int Max) RiftPartySize()
     {
         int min = 3, max = 5;
-        if (_data.Table("PublicParamConfig").TryGetValue("OnePieceMapMembersNum", out var range)
-            && range.ValueKind == JsonValueKind.Array && range.GetArrayLength() == 2)
-        { min = (int)(GameData.Number(range[0]) ?? 3); max = Math.Max(min, (int)(GameData.Number(range[1]) ?? 5)); }
+        if (Data.Config.PublicParams.Of(_data).OnePieceMapMembersNum is { Length: 2 } range)
+        { min = (int)range[0]; max = Math.Max(min, (int)range[1]); }
         if (RiftTestMinParty is { } test) min = Math.Min(test, max);
         return (min, max);
     }
@@ -244,7 +238,7 @@ public sealed partial class TimedBattleService
         var stone = _riftStones.GetValueOrDefault(named) ?? NearestRiftStone(session, req.SceneEntry);
         int error = session.Role == null || session.Progress == null || session.TimedBattle == null ? ErrorCodes.Parameter
             : !session.ActivitiesReady ? ErrorCodes.FeatureUnavailable
-            : session.Progress.Level < 44 || !_schedule.IsOpen(200) || !_functions.IsOpen(session, 95)
+            : session.Progress.Level < 44 || !_schedule.IsOpen(200) || !_functions.IsOpen(session, RiftFunction)
                 ? ErrorCodes.FeatureUnavailable
             : stone == null || session.SceneEntry != stone.Map ? ErrorCodes.NpcMissing
             : MonsterService.Distance(session.Position.X, session.Position.Z, stone.Point.X, stone.Point.Z) > 10f
@@ -269,7 +263,7 @@ public sealed partial class TimedBattleService
         foreach (var member in members) _riftVotes[member] = vote;
         await BroadcastRiftVoteAsync(vote);
         // The prepare panel counts down GetInPositionMaxTime from the first 42033 (LC_DAL_Team).
-        long seconds = PublicValue("GetInPositionMaxTime") is > 0 and var configured ? configured : 30;
+        long seconds = (Data.Config.PublicParams.Of(_data).GetInPositionMaxTime ?? 0) is > 0 and var configured ? configured : 30;
         _loop.ScheduleRuntime(TimeSpan.FromSeconds(seconds),
             () => vote.Closed ? Task.CompletedTask : CancelRiftVoteAsync(vote, ErrorCodes.Parameter, 0));
         return true;
@@ -306,7 +300,7 @@ public sealed partial class TimedBattleService
             ? ErrorCodes.RiftMemberInVault
         : member.SceneLoading || member.InstanceId != 0 ? ErrorCodes.DungeonBusy
         : !member.ActivitiesReady || member.Progress == null || member.TimedBattle == null || member.Progress.Level < 44
-            || !_functions.IsOpen(member, 95) ? ErrorCodes.RiftMemberLocked
+            || !_functions.IsOpen(member, RiftFunction) ? ErrorCodes.RiftMemberLocked
         : member.Dead || member.SceneEntry != stone.Map ? ErrorCodes.RiftMemberIneligible : 0;
 
     private static HiddenTreasureInitData RiftInit(RiftStone stone, IEnumerable<GameSession> members, long waveEnd)
@@ -640,7 +634,7 @@ public sealed partial class TimedBattleService
                 : throw new InvalidDataException($"OnePiece grant {entry} is not catalogued.");
             tx.WithEventEconomy(new EventEconomyMutation(catalog, Guid.NewGuid().ToString("N"),
                 "realm", 0, "event/timed-battle-onepiece", $"timed_battle/onepiece/{a.Room.Id.ToString(CultureInfo.InvariantCulture)}",
-                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), [],
+                _loop.NowMs, [],
                 [.. economic.Select(x => new EconomyQuantity(Asset(x.Grant.Entry), x.Grant.Count))],
                 [.. economic.Select(x => new EventEconomyOwnerDelta(new EconomyOwner(EconomyOwnerKind.Role,
                     x.Pay.Obligation.RoleId.ToString(CultureInfo.InvariantCulture)), Asset(x.Grant.Entry), x.Grant.Count))],

@@ -54,12 +54,12 @@ public sealed partial class SkillCombatTests
             target.Hp = 50_000_000; target.Moving = false; target.X = origin.X; target.Z = origin.Z + 1;
             await Buffs.AddAsync(s, 1160401, 8000, s.Role!.Id);
             // Heavy Cannon Shot's own hit keeps it.
-            foreach (var handler in Combat.DealtAsync) await handler(s, target, data.Row("SkillConfig", 1160201)!.Value, 100);
+            foreach (var handler in Combat.DealtAsync.Handlers) await handler(s, target, data.Row("SkillConfig", 1160201)!.Value, 100);
         });
         Assert.Contains(await BuffsOf(s), b => b.ConfigId == 1160401);
         await Loop.InvokeAsync(async () =>
         {
-            foreach (var handler in Combat.DealtAsync) await handler(s, target, data.Row("SkillConfig", 1160101)!.Value, 100);
+            foreach (var handler in Combat.DealtAsync.Handlers) await handler(s, target, data.Row("SkillConfig", 1160101)!.Value, 100);
         });
         Assert.DoesNotContain(await BuffsOf(s), b => b.ConfigId == 1160401);
         var strike = await Next(alice, CombatService.SkillHit, SkillHitInfo.Parser, h => h.SkillId == 1162201);

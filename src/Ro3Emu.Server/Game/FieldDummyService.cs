@@ -38,7 +38,7 @@ public sealed class FieldDummyService : IGameTicker
                 spots.Add((scene, x, z));
             else log.LogWarning("Ro3Emu:FieldDummies entry '{Entry}' is not '<sceneEntry> <x> <z>'", entry);
         }
-        combat.EventDamageRecorded.Add((_, m, _) =>
+        combat.EventDamageRecorded.Subscribe((_, m, _) =>
         {
             if (IsDummy(m)) { m.Hp = m.Template.MaxHp; m.Target = null; }
             return Task.CompletedTask;
@@ -49,7 +49,7 @@ public sealed class FieldDummyService : IGameTicker
 
     public void Tick(GameTime time)
     {
-        long now = MonsterService.NowMs;
+        long now = loop.NowMs;
         if (spots.Count == 0 || now < nextCheckMs) return;
         nextCheckMs = now + CheckMs;
         for (int i = 0; i < spots.Count; i++)

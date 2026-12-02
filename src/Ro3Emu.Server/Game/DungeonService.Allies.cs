@@ -51,7 +51,7 @@ public sealed partial class DungeonService
             if (!await _instances.AddPropAsync(a.Room, unit)) continue;
             a.Allies.Add(unit);
             int entrance = await EntranceAsync(unit, spec.NpcId);
-            a.AllyBusyUntil[unit.Uid] = MonsterService.NowMs + entrance;
+            a.AllyBusyUntil[unit.Uid] = _loop.NowMs + entrance;
         }
     }
 
@@ -65,7 +65,7 @@ public sealed partial class DungeonService
     {
         if (a.Allies.Count == 0) return;
         StepLater(a, generation, AllyTickMs, () => AllyTickAsync(a, generation), whileFighting: true);
-        long now = MonsterService.NowMs;
+        long now = _loop.NowMs;
         foreach (var ally in a.Allies.ToArray())
         {
             if (ally.Removed || a.AllyBusyUntil.GetValueOrDefault(ally.Uid) > now) continue;

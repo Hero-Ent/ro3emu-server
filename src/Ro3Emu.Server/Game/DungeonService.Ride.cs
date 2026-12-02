@@ -117,7 +117,7 @@ public sealed partial class DungeonService
         float speed = RideSpeed(carrier), length = RideLength(path);
         if (speed <= 0 || length <= 0) return false;
         TimeSpan delay = a.Riders.Count > 0 ? Paced(RideStartDelayMs) : TimeSpan.Zero;
-        var ride = new Ride(path, carrier, length, a.StepGeneration, MonsterService.NowMs + (long)delay.TotalMilliseconds,
+        var ride = new Ride(path, carrier, length, a.StepGeneration, _loop.NowMs + (long)delay.TotalMilliseconds,
             Paced((int)(length / speed * 1000)).TotalMilliseconds);
         _loop.ScheduleLegacy(delay, () => RideTickAsync(a, ride, arrived), "dungeon ride");
         return true;
@@ -141,7 +141,7 @@ public sealed partial class DungeonService
     private async Task RideTickAsync(Attempt a, Ride ride, Func<Task> arrived)
     {
         if (a.Settled || a.Room.Closed || a.StepGeneration != ride.Generation) return;
-        double done = Math.Min(1.0, (MonsterService.NowMs - ride.StartMs) / Math.Max(1.0, ride.DurationMs));
+        double done = Math.Min(1.0, (_loop.NowMs - ride.StartMs) / Math.Max(1.0, ride.DurationMs));
         float walked = (float)(done * ride.Length);
         // The position follows the wall clock, so a late tick (a loaded loop) jumps ahead: the riders still pass every
         // point of the route walked since the last tick instead of being moved straight across its corners.
@@ -194,7 +194,7 @@ public sealed partial class DungeonService
         await member.SendGameAsync(GameAoiSink.MovementChange, new MovementChangeNtf
         {
             Uid = member.Role!.Id, TransType = MovementTransitionType.MoveTransServerControl,
-            MovementInfo = new MovementInfo { Pos = pos, Face = at.Face, ServerTime = MonsterService.NowMs },
+            MovementInfo = new MovementInfo { Pos = pos, Face = at.Face, ServerTime = _loop.NowMs },
         });
         member.PreviousPosition = member.Position;
         member.Position = pos;
@@ -219,14 +219,14 @@ public sealed partial class DungeonService
                 ? new MovementChangeNtf
                 {
                     Uid = ride.Carrier.Uid, TransType = MovementTransitionType.MoveTransServerControl,
-                    MovementInfo = new MovementInfo { Pos = new Vec3 { X = to.X, Y = to.Y, Z = to.Z }, Face = face, ServerTime = MonsterService.NowMs },
+                    MovementInfo = new MovementInfo { Pos = new Vec3 { X = to.X, Y = to.Y, Z = to.Z }, Face = face, ServerTime = _loop.NowMs },
                 }
                 : new MovementChangeNtf
                 {
                     Uid = ride.Carrier.Uid, TransType = MovementTransitionType.MoveTransNormal,
                     MovementInfo = new MovementInfo
                     {
-                        Pos = new Vec3 { X = from.X, Y = from.Y, Z = from.Z }, ServerTime = MonsterService.NowMs,
+                        Pos = new Vec3 { X = from.X, Y = from.Y, Z = from.Z }, ServerTime = _loop.NowMs,
                         MoveDuration = (int)Math.Max(1, metres / speed * 1000), Face = face, MoveType = MovementType.MoveTypeWalk,
                         MovementWalk = new MovementWalk { Dir = face, Speed = speed, Acc = 0, EndHeight = to.Y },
                     },

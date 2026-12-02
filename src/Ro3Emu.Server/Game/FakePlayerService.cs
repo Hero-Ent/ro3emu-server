@@ -17,6 +17,7 @@ public sealed class FakePlayerService : IDisposable
 {
     private readonly IOptions<ServerOptions> _options;
     private readonly GmCommands _gm;
+    private readonly TimeProvider _clock;
     private readonly AccountStore _accounts;
     private readonly SessionRegistry _sessions;
     private readonly CharacterService _character;
@@ -33,8 +34,11 @@ public sealed class FakePlayerService : IDisposable
     private int[]? _statCost;
 
     public FakePlayerService(IOptions<ServerOptions> options, GmCommands gm, AccountStore accounts, SessionRegistry sessions,
-        CharacterService character, GameLoop loop, IHostApplicationLifetime lifetime, IServiceProvider services, ILogger<FakePlayerService> log)
+        CharacterService character, GameLoop loop, IHostApplicationLifetime lifetime, IServiceProvider services, ILogger<FakePlayerService> log,
+        TimeProvider clock)
     {
+        _clock = clock;
+        gm.IsFakeAccount = IsFake;
         _options = options;
         _gm = gm;
         _accounts = accounts;
@@ -98,7 +102,7 @@ public sealed class FakePlayerService : IDisposable
     private string StatusText()
     {
         bool running = _process is { HasExited: false };
-        string status = _lastStatus.Length == 0 ? "" : $" | processo ({(DateTime.UtcNow - _lastStatusAt).TotalSeconds:F0}s atras): {_lastStatus}";
+        string status = _lastStatus.Length == 0 ? "" : $" | processo ({(_clock.GetUtcNow().UtcDateTime - _lastStatusAt).TotalSeconds:F0}s atras): {_lastStatus}";
         return $"Fake players: alvo {_target}, online no servidor {FakeOnline}, processo {(running ? "rodando" : "parado")}{status}";
     }
 
@@ -282,7 +286,7 @@ public sealed class FakePlayerService : IDisposable
         {
             while (await process.StandardOutput.ReadLineAsync() is { } line)
             {
-                if (line.StartsWith("@status ", StringComparison.Ordinal)) { _lastStatus = line[8..]; _lastStatusAt = DateTime.UtcNow; }
+                if (line.StartsWith("@status ", StringComparison.Ordinal)) { _lastStatus = line[8..]; _lastStatusAt = _clock.GetUtcNow().UtcDateTime; }
                 else if (line.StartsWith("@log ", StringComparison.Ordinal)) _log.LogInformation("Fake players: {Text}", line[5..]);
                 else if (line.StartsWith("@guild ", StringComparison.Ordinal) || line.StartsWith("@applied ", StringComparison.Ordinal)
                     || line.StartsWith("@war", StringComparison.Ordinal))

@@ -27,7 +27,7 @@ public sealed partial class LifeJobService
     /// Potion also stops at. (inferred) A balance past that cap stays as currency until spending makes room.
     /// </summary>
     private long EnergyRoom(GameSession s) =>
-        Param("VitalityExtraLimit", 5000) - s.Restrictions!.RestrictCount[VigorId].Count;
+        (Data.Config.PublicParams.Of(_data).VitalityExtraLimit ?? 5000) - s.Restrictions!.RestrictCount[VigorId].Count;
 
     private bool EnergyPending(GameSession s) =>
         s.Progress != null && s.LifeJob != null && s.Restrictions?.RestrictCount.ContainsKey(VigorId) == true

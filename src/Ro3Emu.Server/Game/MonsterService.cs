@@ -36,6 +36,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
         this._data = data;
         this._loop = loop;
         this._log = log;
+        _tickNowMs = loop.NowMs;
         world.UnitRemoved.Add(unit =>
         {
             if (unit is MonsterUnit monster && _spawns.TryGetValue(monster.RuntimeMap, out var owner))
@@ -85,7 +86,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
     public Func<MonsterUnit, GameSession, Task>? Attack { get; set; }
     public Func<MonsterUnit, TowerPetUnit, Task>? AttackPet { get; set; }
 
-    public static long NowMs => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    private long NowMs => _loop.NowMs;
 
     public MonsterTemplate? Template(int npcId)
     {
@@ -190,7 +191,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
     private float DamageRadiusOf(JsonElement npc)
     {
         var config = new Data.Config.NPCConfig(npc);
-        long min = _data.Table("PublicParamConfig").TryGetValue("MinCollisionCircleRadius", out var v) ? (long)(GameData.Number(v) ?? 110) : 110;
+        long min = Data.Config.PublicParams.Of(_data).MinCollisionCircleRadius ?? 110;
         return Data.Config.UnitConfig.Get(_data, config.UnitId)?.DamageRadius(config, min) ?? 0;
     }
 
@@ -288,7 +289,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
         await _world.AddUnitAsync(monster);
         if (!state.Retired)
         {
-            foreach (var handler in Born) await handler(monster);
+            foreach (var handler in Born.Handlers) await handler(monster);
             return true;
         }
         if (state.Units.Remove(monster)) await _world.RemoveUnitAsync(monster);
@@ -309,7 +310,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
 
     /// <summary>Owned deadlines can be dropped immediately when a runtime retires.</summary>
     // MonsterService.Tick(GameTime) stamps it once per loop tick for the dormant path of the map ticks.
-    private long _tickNowMs = NowMs;
+    private long _tickNowMs;
 
     public void Tick(GameTime time)
     {
@@ -356,7 +357,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
     }
 
     /// <summary>After a monster joined its map, from a spawn group or alone (MvpService: NPCConfig _kBornEventBuff).</summary>
-    public List<Func<MonsterUnit, Task>> Born { get; } = [];
+    public AsyncHook<MonsterUnit> Born { get; } = new("MonsterService.Born");
 
     /// <summary>
     /// A monster outside the map's spawn groups (field MVPs): no group respawn, the caller decides when it comes back.
@@ -402,7 +403,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
             await _world.AddUnitAsync(monster);
             if (state is not { Retired: true })
             {
-                foreach (var handler in Born) await handler(monster);
+                foreach (var handler in Born.Handlers) await handler(monster);
                 return monster;
             }
             if (state.Units.Remove(monster)) await _world.RemoveUnitAsync(monster);
@@ -629,7 +630,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
     }
 
     /// <summary>Authoritative target transitions, consumed by hatred/lock notifications and facing effects.</summary>
-    public List<Func<MonsterUnit, GameSession?, GameSession?, Task>> TargetChanged { get; } = [];
+    public AsyncHook<MonsterUnit, GameSession?, GameSession?> TargetChanged { get; } = new("MonsterService.TargetChanged");
 
     private void SetTarget(MonsterUnit monster, GameSession? target)
     {
@@ -638,7 +639,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
         monster.Target = target;
         if (previous == null && target != null) LeaveRoute(monster); // MonsterService.March
         ReleaseSurroundSlot(monster);
-        foreach (var handler in TargetChanged) _loop.TrackRuntimeDetached("monster target change", () => handler(monster, previous, target));
+        foreach (var handler in TargetChanged.Handlers) _loop.TrackRuntimeDetached("monster target change", () => handler(monster, previous, target));
     }
 
     /// <summary>A tower pet's attack can draw aggro without losing the player fallback (inferred).</summary>

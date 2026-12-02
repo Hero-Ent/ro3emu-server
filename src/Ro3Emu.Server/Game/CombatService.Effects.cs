@@ -37,7 +37,7 @@ public sealed class SkillObject : WorldUnit
     {
         Uuid = (ulong)Uid, EntityTemplateID = (ulong)NpcId, EntityType = EntityType, Owner = OwnerId,
         AiMasterEntityId = (ulong)OwnerId, EntityCamp = 1, State = EntityState.Alive, BornTimeMs = Cast.StartMs,
-        Face = Face, MovementInfo = new MovementInfo { Pos = Pos, Face = Face, ServerTime = MonsterService.NowMs },
+        Face = Face, MovementInfo = new MovementInfo { Pos = Pos, Face = Face, ServerTime = NowMs },
         NotifyType = EntityBase.Types.NotifyType.All,
     };
 }
@@ -65,14 +65,14 @@ public sealed partial class CombatService
         // What a cast does once (its first impact): a later impact of a multi-hit row (Hero Saga's CastImpacts) only lands its hit.
         if (impact is not { First: false })
         {
-            foreach (var handler in CastLanded)
+            foreach (var handler in CastLanded.Handlers)
             {
                 await handler(s, row);
                 if (!CurrentCastMap(s, action)) return;
             }
-            if (OwnSkillLanded != null && OwnSkillAdmit?.Invoke(s, action.Request.SkillId) != null)
+            if (TryAdmitOwnSkill(s, action.Request.SkillId) is { Rule: var ownRule })
             {
-                await OwnSkillLanded(s, row);
+                await ownRule.LandOwnSkillAsync(s, row);
                 return;
             }
             // A flying mount's take-off/landing only moves its rider; their enemy-selector templates hit nobody.
@@ -84,7 +84,7 @@ public sealed partial class CombatService
                     || s.WorldState.ResurrectionCastId != action.Id
                     || Distance(s.Position, target.Position) > Range(row) + 1.5f) return;
                 s.WorldState.ResurrectionCastId = 0;
-                if (action.Request.SkillId == PublicSkill("WorldTreeSkillId"))
+                if (action.Request.SkillId == (Data.Config.PublicParams.Of(_data).WorldTreeSkillId ?? 0))
                 {
                     if (ReviveItemSkill != null && await ReviveItemSkill(s, target, row))
                         await _buffs.NotifyWorldTreeReviveAsync(s, target.Role!.Name);
@@ -97,7 +97,7 @@ public sealed partial class CombatService
             {
                 // A field resolves its effects later; "After using [Meteor Storm] ..." talent procs centre on its target point.
                 if (!action.Request.IsExtraSkill)
-                    foreach (var handler in CastResolved)
+                    foreach (var handler in CastResolved.Handlers)
                     {
                         if (!CurrentCastMap(s, action)) break;
                         await handler(s, action, [], new SkillHitInfo());
@@ -437,7 +437,7 @@ public sealed partial class CombatService
                 var around = field != null || new SkillConfig(row).Release is SkillRelease.DragRect or SkillRelease.DragCircle
                     ? center : action.Origin;
                 allies.AddRange(_world.PlayersIn(s.WorldScene).Where(p => !p.Dead && (Relation(row, true, p == s) || ReachesAlliesDespiteSelector(script))
-                    && (!PartyOnly(script) || p == s || SameParty?.Invoke(s, p) == true)
+                    && (!PartyOnly(script) || p == s || IsSameParty(s, p))
                     && (field != null && new SkillConfig(row).Range.Length > 1 ? SkillAreaContains(row, action.Origin, center, action.Request.Face, p.Position)
                         : p == s || radius > 0 && Distance(p.Position, around) <= radius))
                     .OrderBy(p => OutsideThePartyAsLast(s, p, script)).ThenBy(p => Distance(p.Position, around))
@@ -447,7 +447,7 @@ public sealed partial class CombatService
         }
         var stats = _character.Stats(s);
         int attackElement = AttackElement(s, row);
-        var attacker = new Fighter(stats[103], stats[104], stats[109], stats[111], s.Progress!.Level, attackElement)
+        var attacker = new Fighter(stats[AttributeId.Atk], stats[AttributeId.Matk], stats[AttributeId.Hit], stats[AttributeId.Cri], s.Progress!.Level, attackElement)
         { FixedDamage = (s.GmCombat & GmCombatSwitches.FixedDamage) != 0, Attributes = PlayerAttributes(s, stats), Race = PlayerRace, Size = PlayerSize };
         var hit = new SkillHitInfo
         {
@@ -501,7 +501,7 @@ public sealed partial class CombatService
                     if (effective > 0 && target.Hp > 0) await _buffs.BreakHitControlsAsync(target);
                     await SettleMonsterHitAsync(s, target, beforeHp, amount);
                     if (CanApplyMoreEffects())
-                        foreach (var handler in DealtAsync)
+                        foreach (var handler in DealtAsync.Handlers)
                         {
                             if (!CanApplyMoreEffects()) break;
                             _dealingIndependent = action.Independent;
@@ -511,7 +511,7 @@ public sealed partial class CombatService
                     // The hit is already committed; an unchanged (even cancelled) lease
                     // still owns its damage callback, while a replacement lease does not.
                     if (effective > 0 && CurrentKillRecipient())
-                        foreach (var handler in MonsterDamageApplied)
+                        foreach (var handler in MonsterDamageApplied.Handlers)
                         {
                             if (!CurrentKillRecipient()) break;
                             try { await handler(s, target, effective); }
@@ -578,8 +578,8 @@ public sealed partial class CombatService
                     double multiplier = HealRatio(s, recipient, row, script), flat = Numbers(row, "_kDamageParam2").FirstOrDefault();
                     // Heal's friendly branch is P1[0]/P2[0]; its enemy branch is [1] (description + select race mask).
                     double formula = DamageFormula.HealFactor(new SkillConfig(row), id => stats[id], s.Progress!.Level);
-                    long amount = (long)Math.Max(0, Math.Round(stats[104] * multiplier * formula / 10000 + flat));
-                    foreach (var modifier in ExtraHeal) amount = modifier(s, amount);
+                    long amount = (long)Math.Max(0, Math.Round(stats[AttributeId.Matk] * multiplier * formula / 10000 + flat));
+                    foreach (var modifier in ExtraHeal.Handlers) amount = modifier(s, amount);
                     var healResult = DamageHitResult.Normal;
                     if (Rolls.Crit() < HealCritRate(stats[AttributeId.Cri], stats[DamageAttributes.CritChance], new SkillConfig(row).SkillCri))
                     {
@@ -591,8 +591,8 @@ public sealed partial class CombatService
                     long actual = Math.Min(amount, Math.Max(0, before[101] - before[2000]));
                     await _character.SetHpSpAsync(recipient, before[2000] + amount, null);
                     hit.Dsts.Add(new DamageInfo { DstID = recipient.Role!.Id, Damage = actual, DamageType = DamageType.Heal, HitResult = healResult, DstElement = 1 });
-                    foreach (var handler in Healed) handler(s, actual);
-                    foreach (var handler in HealedAsync) await handler(s, actual);
+                    Healed.Invoke(s, actual);
+                    await HealedAsync.InvokeAsync(s, actual);
                 }
                 await CleanseByTextAsync(recipient, row, script);
                 if (CleanseKinds(row) is { Length: > 0 } kinds)
@@ -693,7 +693,7 @@ public sealed partial class CombatService
             _resolving.Value = action;
             try
             {
-                foreach (var handler in CastResolved)
+                foreach (var handler in CastResolved.Handlers)
                 {
                     if (!CanApplyMoreEffects()) break;
                     await handler(s, action, processed, hit);
@@ -1059,7 +1059,7 @@ public sealed partial class CombatService
         });
         // MoveAsync updates persistent position and AOI membership from the same authoritative destination.
         s.CarryBySkill(start, end, Now, ms);
-        s.LastWalkUtc = DateTime.UtcNow; // the dash ends the walk it interrupted (GameSession.WalkReportLag)
+        s.LastWalkUtc = s.UtcNow; // the dash ends the walk it interrupted (GameSession.WalkReportLag)
         s.Walking = false;
         await _world.MoveAsync(s, new WalkReq { Pos = end, Dir = s.Face, Face = s.Face, BStop = true }, forceTeleport: true);
         // A move along the facing (Back Slide's 10 m) is pinned: the client's own movement must end where the server's did (0845ec85);
@@ -1100,7 +1100,7 @@ public sealed partial class CombatService
             await s.SendGameAsync(GameAoiSink.MovementChange, new MovementChangeNtf
             {
                 Uid = role.Id, TransType = MovementTransitionType.MoveTransResetPos,
-                MovementInfo = new MovementInfo { Pos = at.Clone(), Face = s.Face, ServerTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() },
+                MovementInfo = new MovementInfo { Pos = at.Clone(), Face = s.Face, ServerTime = Now },
             });
         });
     }
@@ -1427,8 +1427,8 @@ public sealed partial class CombatService
         amount = GuardianPetRules.DirectDamage(row, amount);
         if (amount > 0)
         {
-            foreach (var modifier in DamageAdjusters) amount = Math.Max(0, modifier(s, target, row, result, amount));
-            foreach (var extra in ExtraHitDamage) amount += Math.Max(0, extra(s, target, row, amount));
+            foreach (var modifier in DamageAdjusters.Handlers) amount = Math.Max(0, modifier(s, target, row, result, amount));
+            foreach (var extra in ExtraHitDamage.Handlers) amount += Math.Max(0, extra(s, target, row, amount));
         }
         return (ApplyPetSupportResistance(amount, _buffs.UnitCombatAttributes(target), row, attacker.Element), result);
     }

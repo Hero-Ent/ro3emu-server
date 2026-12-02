@@ -19,7 +19,7 @@ namespace Ro3Emu.Server.Game;
 /// </summary>
 public sealed partial class PronteraDefenseService : IGameTicker
 {
-    public const int ActivityId = 118, TimeLimitId = 1012, SupplyItem = 600;
+    public const int ActivityId = 118, TimeLimitId = 1012, SupplyItem = 600, Function = 68;
     private const int UnlockLevel = 99;
     /// <summary>(inferred) City Defense lost each minute = the current intensity / this (see DamageDefensesAsync).</summary>
     internal const long ErosionDivisor = 100;
@@ -79,10 +79,10 @@ public sealed partial class PronteraDefenseService : IGameTicker
         this._character = character; this._awards = awards; this._functions = functions; this._monsters = monsters; this._worldData = worldData; this._world = world;
         this._sessions = sessions; this._loop = loop; this._log = log; this._buffs = buffs;
         LoadWorld();
-        combat.Killed.Add(OnKilledAsync);
-        combat.PlayerRevived.Add(OnRevivedAsync);
+        combat.Killed.Subscribe(OnKilledAsync);
+        combat.PlayerRevived.Subscribe(OnRevivedAsync);
         _ignoresRevived = RecentlyRevived;
-        scene.Loaded.Add(ApplyPrepBuffAsync);
+        scene.Loaded.Subscribe(ApplyPrepBuffAsync);
         gm.Register("defense", "round <1-4> | end | status (Battle for Prontera test aid: TimeLimit 1012 opens so that round n starts now, "
             + "or back to the real schedule; status lists City Defense and the invaders)", GmAsync);
     }
@@ -164,7 +164,7 @@ public sealed partial class PronteraDefenseService : IGameTicker
         if (session.Role == null || session.Progress == null || session.Defense == null || req.ActivityId != ActivityId)
         { response.Result = ErrorCodes.Parameter; return response; }
         long now = _clock.UtcNow.ToUnixTimeSeconds();
-        if (session.Progress.Level < UnlockLevel || !_functions.IsOpen(session, 68)
+        if (session.Progress.Level < UnlockLevel || !_functions.IsOpen(session, Function)
             || !_clock.IsOpen(TimeLimitId, _clock.UtcNow))
         { response.Result = ErrorCodes.FeatureUnavailable; return response; }
         if (req.PronteraDefenseDonate is { } donation) await DonateAsync(session, donation, response, now);
@@ -345,14 +345,14 @@ public sealed partial class PronteraDefenseService : IGameTicker
 
     private Task OnRevivedAsync(GameSession session)
     {
-        if (session.Role is { } role) _revivedAt[role.Id] = MonsterService.NowMs;
+        if (session.Role is { } role) _revivedAt[role.Id] = _loop.NowMs;
         return Task.CompletedTask;
     }
 
     internal bool RecentlyRevived(GameSession session)
     {
         if (session.Role is not { } role || !_revivedAt.TryGetValue(role.Id, out long at)) return false;
-        if (MonsterService.NowMs - at < ReviveGraceMs) return true;
+        if (_loop.NowMs - at < ReviveGraceMs) return true;
         _revivedAt.TryRemove(new KeyValuePair<long, long>(role.Id, at));
         return false;
     }
@@ -452,9 +452,8 @@ public sealed partial class PronteraDefenseService : IGameTicker
             long map = session.Defense.RoundMap.GetValueOrDefault(round, 10100);
             var next = CopyState(session.Defense); next.SettledRounds.Add(round);
             // One award after actual contribution and round closure is an inferred eligibility rule.
-            string key = map == 10100 ? "PronteraDefenseMainCityDefendAward" : "PronteraDefenseOtherCityDefendAward";
-            long group = _data.Table("ActivityConstant").TryGetValue(key, out var configured)
-                ? (long)(GameData.Number(configured) ?? 0) : 0;
+            var constants = Data.Config.ActivityConstants.Of(_data);
+            long group = (map == 10100 ? constants.PronteraDefenseMainCityDefendAward : constants.PronteraDefenseOtherCityDefendAward) ?? 0;
             try
             {
                 var plan = _awards.Resolve(session, group, 101);

@@ -14,6 +14,7 @@ namespace Ro3Emu.Server.Game;
 public sealed partial class EmblemService
 {
     public const uint PlanSync = 5005, SetUp = 82422, SetDown = 82423, Upgrade = 82424;
+    public const int Function = 55; // FunctionConfig: Soul Echo
     // Five physical slots: UI_Sys_SoulDetailsWidgetCtrl.lua:94-110 builds five widgets (:663-670 bounds the position).
     private const int FirstSlot = 1, LastSlot = 5, Source = 10001, Position = 10002;
     private const int Level = 1001, Exp = 1002, TotalExp = 1003;
@@ -45,7 +46,7 @@ public sealed partial class EmblemService
     private readonly ILogger<EmblemService> _log;
 
     /// <summary>After a committed 82424 upgrade: the levels it gained (quest target 317002). Listeners post their work.</summary>
-    public List<Action<GameSession, int>> Upgraded { get; } = [];
+    public SyncHook<GameSession, int> Upgraded { get; } = new("EmblemService.Upgraded");
 
     public EmblemService(GameData data, CharacterService character, FunctionService functions, SeasonService seasons,
         RoleStore roles, ILogger<EmblemService> log)
@@ -57,7 +58,7 @@ public sealed partial class EmblemService
         this._roles = roles;
         this._log = log;
         character.EmblemAttrFactory = GenerateAttrs;
-        character.ExtraAttributes.Add(ResonanceAttributes);
+        character.ExtraAttributes.Subscribe(ResonanceAttributes);
     }
 
     /// <summary>Set by PowerService: publish 31502/31503/5066 after a Soul Echo change (the caller holds the lock).</summary>
@@ -353,7 +354,7 @@ public sealed partial class EmblemService
     }
 
     private int Gate(GameSession session) => session.Tasks != null && _data.Row("FunctionConfig", 55) != null
-        && TaskService.IsDelivered(session, 10103040) && _functions.IsOpen(session, 55) ? 0 : ErrorCodes.FunctionLocked;
+        && TaskService.IsDelivered(session, 10103040) && _functions.IsOpen(session, Function) ? 0 : ErrorCodes.FunctionLocked;
 
     /// <summary>82422: validate slot, owned generated item, current season, and active-plan uniqueness first.</summary>
     public async Task SetUpAsync(GameSession session, SetUpEmblemReq req)
@@ -535,7 +536,7 @@ public sealed partial class EmblemService
                     });
                 await ChangedAsync(session, previous, inventory: true);
                 int gained = (int)upgradedAttrs!.GetValueOrDefault(Level) - level;
-                foreach (var handler in Upgraded)
+                foreach (var handler in Upgraded.Handlers)
                     try { handler(session, gained); }
                     catch (Exception e) { _log.LogError(e, "Soul Echo upgrade hook failed for {Role}", session.Role?.Id); }
             }

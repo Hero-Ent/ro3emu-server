@@ -54,7 +54,6 @@ public sealed class PronteraDefenseInvaderTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         await _app.StopAsync(); await _app.DisposeAsync();
-        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         try { Directory.Delete(_dataDir, true); } catch (IOException) { }
     }
 
@@ -151,7 +150,7 @@ public sealed class PronteraDefenseInvaderTests : IAsyncLifetime
         {
             var session = Session(bot);
             await Service<MonsterService>().KillAsync(victim);
-            foreach (var killed in Service<CombatService>().Killed) await killed(session, victim);
+            await Service<CombatService>().Killed.InvokeAsync(session, victim);
         });
         await UntilAsync(async () => await Defense() == MaxDefense - loss, "the kill's restore");
         await OnLoop(() => { Assert.DoesNotContain(victim, Invaders()); return true; });

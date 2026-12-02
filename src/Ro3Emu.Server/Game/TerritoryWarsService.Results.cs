@@ -93,7 +93,8 @@ public sealed partial class TerritoryWarsService
             var goods = new List<Grant>();
             if (recipient.Role != null)
             {
-                AddAward(goods, Param(p.Guild == winner ? "TerritoryStrongHoldOccupyAuctionAward" : "TerritoryStrongHoldJoinAuctionAward", 1001006), recipient);
+                var pp = Data.Config.PublicParams.Of(_data);
+                AddAward(goods, (p.Guild == winner ? pp.TerritoryStrongHoldOccupyAuctionAward : pp.TerritoryStrongHoldJoinAuctionAward) ?? 1001006, recipient);
                 // Settlement tables are rank/qualification awards. Roll once here and persist the exact goods.
                 AddRankAward(goods, "SiegeSettlementPrimaryAward", rank, recipient);
                 // SiegeSettlementHonorAward is the Battle Merit season reward by board place (the client's
@@ -130,7 +131,7 @@ public sealed partial class TerritoryWarsService
             { _log.LogDebug(e, "Territory settlement delivery deferred for disconnected role {Role}", s.Role?.Id); }
         });
         foreach (var p in r.Players.Values.Where(p => p.Loaded))
-            foreach (var handler in BattleSettled) handler(p.Id, r.Round);
+            foreach (var handler in BattleSettled.Handlers) handler(p.Id, r.Round);
         // The battle's war machines end with it, outside the territory gate (their owners' slots are the guild's).
         if (_battles.GetValueOrDefault(key) is { } room)
             _loop.PostLegacy(async () => { await EndPlatformsAsync(room); await EndWarMachinesAsync(room.Room); });
@@ -202,7 +203,7 @@ public sealed partial class TerritoryWarsService
     private async Task SubmitDropAsync(GameSession s)
     {
         var guild = Own(s);
-        var npc = _maps.Map(s.SceneEntry)?.Npcs.FirstOrDefault(n => n.NpcId == Param("TerritoryWorldMaterialNPC", 200052)
+        var npc = _maps.Map(s.SceneEntry)?.Npcs.FirstOrDefault(n => n.NpcId == (Data.Config.PublicParams.Of(_data).TerritoryWorldMaterialNPC ?? 200052)
             && MonsterService.Distance(n.X, n.Z, s.Position.X, s.Position.Z) <= 5);
         if (guild == null) { await Error(s, SubmitDrop, ErrorCodes.TerritoryGuild); return; }
         if (s.Dead || s.SceneLoading || npc == null) { await Error(s, SubmitDrop, ErrorCodes.TerritoryInvalidPoint); return; }
@@ -215,19 +216,26 @@ public sealed partial class TerritoryWarsService
         role.Donated = checked(role.Donated + count); role.Donations[_clock.Now] = checked(role.Donations.GetValueOrDefault(_clock.Now) + count);
         next.Donations[s.Role.Id] = role.Donated;
         guild.Materials = checked(guild.Materials + count); // carried supply -> guild material 126, one-to-one (inferred).
-        if (await _character.ExchangeLockedAsync(s, [(133, count)], [], sync: false, popup: false, persist: tx =>
+        if (await _character.ExchangeLockedAsync(s, new ExchangeRequest
+        {
+            Cost = [(133, count)],
+            Sync = false,
+            Popup = false,
+            Persist = tx =>
         {
             _guildStore.EnlistSave(guild, tx); SaveRole(s.Role.Id, role, tx); Save(next, tx);
             tx.WithEventEconomy(new EventEconomyMutation(EventEconomy.Catalog(_data), Guid.NewGuid().ToString("N"),
                 s.Account!, s.Role.Id, "event/territory-submit-drop",
                 $"territory-submit-drop:{next.Epoch}:{s.Role.Id}:{role.Donated}",
-                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                _loop.NowMs,
                 [new(new(EconomyAssetKind.Currency, 133), count)],
                 [new(new(EconomyAssetKind.GuildResource, 3), count)],
                 [new(new(EconomyOwnerKind.Role, s.Role.Id.ToString()), new(EconomyAssetKind.Currency, 133), -count),
                  new(new(EconomyOwnerKind.Guild, guild.Id.ToString()), new(EconomyAssetKind.GuildResource, 3), count)],
                 JsonSerializer.SerializeToUtf8Bytes(new { Kind = "submit-drop", Role = s.Role.Id, Guild = guild.Id, Count = count })));
-        }, asyncCommit: true) == null) { await Error(s, SubmitDrop, ErrorCodes.Parameter); return; }
+        },
+            AsyncCommit = true,
+        }) == null) { await Error(s, SubmitDrop, ErrorCodes.Parameter); return; }
         PublishCommitted(next); s.TerritoryWars = role;
         await _character.ItemsChangedAsync(s, false);
         await _guilds.RefreshResourceAsync(guild.Id);

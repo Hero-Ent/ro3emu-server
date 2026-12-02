@@ -11,7 +11,7 @@ public sealed partial class CombatService
     /// Synchronous monster damage modifiers (TowerService.PowerSuppress): a pet's hit on a monster (false), a monster's hit
     /// on a pet or a player (true), after the monster's DamageRatio. A player's hit on a monster uses DamageAdjusters.
     /// </summary>
-    internal List<Func<MonsterUnit, long, bool, long>> MonsterDamageAdjusters { get; } = [];
+    internal OrderedHook<Func<MonsterUnit, long, bool, long>> MonsterDamageAdjusters { get; } = new("Combat.MonsterDamageAdjusters");
 
     /// <summary>(inferred) Use the existing attribute-group calculator for a pet's configured stats and live buffs.</summary>
     internal StatSheet TowerPetStats(TowerPetUnit pet)
@@ -19,10 +19,10 @@ public sealed partial class CombatService
         var raw = pet.BaseAttributes.ToDictionary(p => p.Key, p => p.Value);
         foreach (var (id, value) in _buffs.UnitAttributes(pet)) raw[(int)id] = raw.GetValueOrDefault((int)id) + value;
         var stats = StatCalculator.Compute(raw, _data);
-        stats[101] = Math.Max(1, stats[101]);
-        stats[2000] = pet.Hp;
-        stats[2001] = stats[102];
-        stats[2002] = pet.Level;
+        stats[AttributeId.MaxHp] = Math.Max(1, stats[AttributeId.MaxHp]);
+        stats[AttributeId.Hp] = pet.Hp;
+        stats[AttributeId.Sp] = stats[AttributeId.MaxSp];
+        stats[AttributeId.Level] = pet.Level;
         return stats;
     }
 
@@ -103,13 +103,13 @@ public sealed partial class CombatService
                 long amount = support.Kind switch
                 {
                     PetCombatRules.SupportKind.AttributeHeal => PetCombatRules.AttributeAmount(row, casterStats, stats),
-                    PetCombatRules.SupportKind.MagicHeal => Math.Max(0, (long)Math.Floor(casterStats[104]
+                    PetCombatRules.SupportKind.MagicHeal => Math.Max(0, (long)Math.Floor(casterStats[AttributeId.Matk]
                         * Numbers(row, "_kDamageParam1").FirstOrDefault() / 10000
                         + Numbers(row, "_kDamageParam2").FirstOrDefault())),
                     _ => 0,
                 };
                 if (support.Kind == PetCombatRules.SupportKind.Buff) continue;
-                long actual = Math.Min(amount, Math.Max(0, stats[101] - stats[2000]));
+                long actual = Math.Min(amount, Math.Max(0, stats[AttributeId.MaxHp] - stats[AttributeId.Hp]));
                 if (recipient.Pet is { } healed)
                 {
                     healed.Hp += actual;
@@ -124,8 +124,8 @@ public sealed partial class CombatService
                     await _character.SetHpSpAsync(owner, current[2000] + actual, null);
                 }
                 hit.Dsts.Add(new DamageInfo { DstID = recipient.Id, Damage = actual, DamageType = DamageType.Heal });
-                foreach (var handler in Healed) handler(owner, actual);
-                foreach (var handler in HealedAsync) await handler(owner, actual);
+                Healed.Invoke(owner, actual);
+                await HealedAsync.InvokeAsync(owner, actual);
             }
             if (hit.Dsts.Count > 0)
                 foreach (var viewer in pet.Viewers.Append(owner).Distinct()) await viewer.SendGameAsync(SkillHit, hit);

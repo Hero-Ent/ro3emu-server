@@ -42,7 +42,7 @@ public sealed partial class GameLoop : IHostedService, IDisposable
     private readonly List<IGameTicker> _tickers = [];
     private IGameTicker[] _tickersSnapshot = [];
     private readonly PriorityQueue<Func<Task>, TimeSpan> _timers = new();
-    private readonly Stopwatch _clock = new();
+    private readonly TimeProvider _time;
     private readonly ILogger<GameLoop> _log;
     private readonly Thread _thread;
     private readonly LoopContext _context;
@@ -61,23 +61,35 @@ public sealed partial class GameLoop : IHostedService, IDisposable
     private readonly HashSet<string> _orphanSites = [];
     /// <summary>Never closes and is never counted as outstanding work.</summary>
     private WorkPermit _orphan = null!;
-    private bool _started;
+    private long _startedAt;
+    private volatile bool _started;
     private bool _disposeRequested;
     private bool _queueDisposed;
     private TimeSpan _lastTick;
+    private TimeSpan _nextTick = TickInterval;
     private TimeSpan _nextStuckScan;
 
-    public GameLoop(ILogger<GameLoop> log, ServerMetrics? metrics = null)
+    public GameLoop(ILogger<GameLoop> log, ServerMetrics? metrics = null, TimeProvider? time = null)
     {
         _log = log;
         _metrics = metrics;
+        _time = time ?? TimeProvider.System;
         _orphan = new WorkPermit(this, 0, "orphan continuation", false, 0) { RefCount = int.MaxValue / 2 };
         _context = new LoopContext(this);
         _thread = new Thread(Run) { IsBackground = true, Name = "game-loop" };
     }
 
+    /// <summary>The realm's unified clock.</summary>
+    public TimeProvider Time => _time;
+
     /// <summary>Monotonic game time.</summary>
-    public TimeSpan Now => _clock.Elapsed;
+    public TimeSpan Now => _started ? _time.GetElapsedTime(_startedAt) : TimeSpan.Zero;
+
+    /// <summary>Current realm UTC wall clock in Unix milliseconds.</summary>
+    public long NowMs => _time.GetUtcNow().ToUnixTimeMilliseconds();
+
+    /// <summary>Current realm UTC wall clock in Unix seconds.</summary>
+    public long NowSec => _time.GetUtcNow().ToUnixTimeSeconds();
 
     internal Ownership.OwnerRegistry? Owners { get; set; }
     /// <summary>Admitted work older than this is reported once as stuck, connections excepted (inferred; server tuning).</summary>
@@ -250,6 +262,32 @@ public sealed partial class GameLoop : IHostedService, IDisposable
     /// <summary>Runs work on the loop and completes when it has finished (inline when already on the loop).</summary>
     public Task InvokeAsync(Func<Task> work) => InvokeAsync(async () => { await work(); return true; });
 
+    /// <summary>
+    /// Advances a controllable clock in <see cref="TickInterval"/> slices, executing every due timer and ticker on the
+    /// loop thread deterministically without sleeping for wall time.
+    /// </summary>
+    public async Task AdvanceAsync(TimeSpan duration, Action<TimeSpan> advanceClock)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(duration, TimeSpan.Zero);
+        ArgumentNullException.ThrowIfNull(advanceClock);
+        if (!_started) throw new InvalidOperationException("The game loop has not started.");
+        if (IsOnLoop) throw new InvalidOperationException("Cannot advance the game loop clock from the loop thread.");
+
+        var remaining = duration;
+        while (remaining > TimeSpan.Zero && Phase == GameLoopPhase.Accepting)
+        {
+            var step = remaining > TickInterval ? TickInterval : remaining;
+            remaining -= step;
+            advanceClock(step);
+            while (Phase == GameLoopPhase.Accepting
+                && await InvokeAsync(() => Task.FromResult(Now >= _nextTick)).ConfigureAwait(false))
+            {
+            }
+            if (Phase == GameLoopPhase.Accepting)
+                await InvokeAsync(() => Task.CompletedTask).ConfigureAwait(false);
+        }
+    }
+
     public Task<T> InvokeAsync<T>(Func<Task<T>> work)
     {
         if (IsOnLoop)
@@ -402,9 +440,9 @@ public sealed partial class GameLoop : IHostedService, IDisposable
             ObjectDisposedException.ThrowIf(_disposeRequested, this);
             if (_phase != GameLoopPhase.Accepting) throw new InvalidOperationException("The game loop has stopped.");
             if (_started) throw new InvalidOperationException("The game loop has already started.");
-            _clock.Start();
-            _thread.Start();
+            _startedAt = _time.GetTimestamp();
             _started = true;
+            _thread.Start();
         }
         return Task.CompletedTask;
     }
@@ -460,13 +498,13 @@ public sealed partial class GameLoop : IHostedService, IDisposable
             SynchronizationContext.SetSynchronizationContext(_context);
             ServerMetrics.LoopOwner = _metrics;
             using var waiter = new HighResolutionWaiter(_workAvailable);
-            var nextTick = TickInterval;
+            _nextTick = TickInterval;
             long itemTicks = 0;
             int items = 0;
             while (!_queue.IsCompleted)
             {
-                var now = _clock.Elapsed;
-                if (now >= nextTick)
+                var now = Now;
+                if (now >= _nextTick)
                 {
                     long tickStart = Stopwatch.GetTimestamp();
                     // Independent deadlines cannot monopolize the loop. A non-preemptible callback can still overrun;
@@ -524,9 +562,10 @@ public sealed partial class GameLoop : IHostedService, IDisposable
                     if (_metrics != null && _queue.Count > BurstQueueLength) RecordBurst();
                     items = 0; itemTicks = 0;
                     // Keep the 50 ms phase; skip missed deadlines rather than running a catch-up ticker storm.
-                    nextTick += TickInterval;
-                    if (nextTick <= _clock.Elapsed)
-                        nextTick += TimeSpan.FromTicks(((_clock.Elapsed - nextTick).Ticks / TickInterval.Ticks + 1) * TickInterval.Ticks);
+                    _nextTick += TickInterval;
+                    var after = Now;
+                    if (_nextTick <= after)
+                        _nextTick += TimeSpan.FromTicks(((after - _nextTick).Ticks / TickInterval.Ticks + 1) * TickInterval.Ticks);
                 }
                 // Always give queued work one turn after a timer/ticker batch, even if that batch overran.
                 if (_queue.TryTake(out var item))
@@ -539,7 +578,7 @@ public sealed partial class GameLoop : IHostedService, IDisposable
                     if (_metrics != null && Stopwatch.GetElapsedTime(started, finished).TotalMilliseconds >= SlowItemMs)
                         _metrics.RecordSlowItem(Describe(item.Callback, item.State), Stopwatch.GetElapsedTime(started, finished).TotalMilliseconds);
                 }
-                else if (!_queue.IsCompleted) waiter.Wait(nextTick - _clock.Elapsed);
+                else if (!_queue.IsCompleted) waiter.Wait(_nextTick - Now);
             }
         }
         finally

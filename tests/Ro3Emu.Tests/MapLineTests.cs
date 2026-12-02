@@ -26,23 +26,16 @@ public sealed class MapLineTests : IAsyncLifetime
     private T Service<T>() where T : notnull => _app.Services.GetRequiredService<T>();
     private GameSession Player(string name) => Service<SessionRegistry>().All().Single(s => string.Equals(s.Account, name, StringComparison.OrdinalIgnoreCase));
     private Task OnLoop(Func<Task> action) => Service<GameLoop>().InvokeAsync(action);
-    private static string RepoRoot()
-    {
-        string? p = AppContext.BaseDirectory;
-        while (p != null && !File.Exists(Path.Combine(p, "Ro3Emu.slnx"))) p = Path.GetDirectoryName(p);
-        return p!;
-    }
     public async Task InitializeAsync()
     {
         var (h, m, g) = TestPorts.FreePorts();
-        _app = ServerHost.Create([], o => { o.DataDir = _directory; o.GameDataDir = Path.Combine(RepoRoot(), "data"); o.HttpPort = h; o.MicroGatePort = m; o.GameGatePort = g; }, _clock);
+        _app = ServerHost.Create([], o => { o.DataDir = _directory; o.GameDataDir = Path.Combine(ClientData.RepoRoot, "data"); o.HttpPort = h; o.MicroGatePort = m; o.GameGatePort = g; }, _clock);
         SureHitRolls.Install(_app);
         await _app.StartAsync(); _http = $"http://127.0.0.1:{h}";
     }
     public async Task DisposeAsync()
     {
-        await _app.StopAsync(); await _app.DisposeAsync(); Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-        try { Directory.Delete(_directory, true); } catch (IOException) { }
+        await _app.StopAsync(); await _app.DisposeAsync(); try { Directory.Delete(_directory, true); } catch (IOException) { }
     }
     private async Task<BotClient> InWorld(string name, bool create = true)
     {
@@ -161,7 +154,7 @@ public sealed class MapLineTests : IAsyncLifetime
         await Move(alice, a, 10100); await Move(bob, b, 10100, newLine: true);
         await OnLoop(() =>
         {
-            Service<CombatService>().PlayerHostile = (_, _) => true; // force hostility so locality is the deciding gate
+            Service<CombatService>().AddRuleForTest(new DelegateCombatRule { PlayerHostile = (_, _) => true }); // force hostility so locality is the deciding gate
             return Task.CompletedTask;
         });
         long hp = Service<CharacterService>().Stats(b)[2000];
@@ -212,7 +205,7 @@ public sealed class MapLineTests : IAsyncLifetime
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await OnLoop(() =>
         {
-            Service<SceneService>().BeforeSelf.Add(async s =>
+            Service<SceneService>().BeforeSelf.Subscribe(async s =>
             {
                 if (s == player) { entered.TrySetResult(); await release.Task; }
             });
@@ -255,7 +248,7 @@ public sealed class MapLineTests : IAsyncLifetime
         {
             await Service<GmCommands>().RunAsync(a, "!job 2100");
             a.Progress!.Skills[12010] = 1;
-            Service<CombatService>().CastLanded.Add(async (s, _) => { if (s == a) { entered.TrySetResult(); await release.Task; } });
+            Service<CombatService>().CastLanded.Subscribe(async (s, _) => { if (s == a) { entered.TrySetResult(); await release.Task; } });
         });
         try
         {
@@ -288,7 +281,7 @@ public sealed class MapLineTests : IAsyncLifetime
         await Move(alice, a, 10100);
         await OnLoop(() =>
         {
-            Service<SceneService>().Leaving.Add(s => s == a ? Task.FromException(new IOException("controlled leave failure")) : Task.CompletedTask);
+            Service<SceneService>().Leaving.Subscribe(s => s == a ? Task.FromException(new IOException("controlled leave failure")) : Task.CompletedTask);
             return Task.CompletedTask;
         });
         await Assert.ThrowsAsync<IOException>(() => OnLoop(() => Service<SceneService>().EnterSceneAsync(a, 10100, createLine: true)));

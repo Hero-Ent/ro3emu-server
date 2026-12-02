@@ -14,8 +14,17 @@ namespace Ro3Emu.Server.Game;
 /// client Logic/TerritoryWars, LC_ActivityParser_TerritoryWar and the auction DAL.
 /// Reconstructed server choices are marked (inferred) and collected in docs/systems/territory-wars.md.
 /// </summary>
-public sealed partial class TerritoryWarsService : IGameTicker
+public sealed partial class TerritoryWarsService : IGameTicker, ICombatRule
 {
+    bool ICombatRule.IsPlayerHostile(GameSession attacker, GameSession defender) =>
+        Hostile(attacker, defender) || WorldHostile(attacker, defender);
+    bool ICombatRule.CanHitMonster(GameSession attacker, MonsterUnit target) => CanHitObjective(attacker, target);
+    bool ICombatRule.IsSkillLineBlocked(GameSession caster, MonsterUnit? target, Vec3 origin, Vec3 destination) =>
+        SiegeSkillLineBlocked(caster, target, origin, destination);
+    int? ICombatRule.AdmitOwnSkill(GameSession session, int skillId) => CommandSkillAdmit(session, skillId);
+    Task ICombatRule.CastOwnSkillAsync(GameSession session, int skillId) => CommandSkillCastAsync(session, skillId);
+    Task ICombatRule.LandOwnSkillAsync(GameSession session, JsonElement row) => CommandSkillLandedAsync(session, row);
+    public const int Function = 72, SiegeFunction = 67;
     public const uint MapQuery = 83001, MapNotify = 83002, GuildNotify = 83003, Camp = 83007, GuildQuery = 83008,
         LegacyBid = 83010, LegacyQuery = 83011, StageQuery = 83012, StageNotify = 83013, History = 83014,
         ResultNotify = 83015, AuctionTimeNotify = 83016, MarkerNotify = 83017, Minimap = 83018,
@@ -184,52 +193,46 @@ public sealed partial class TerritoryWarsService : IGameTicker
         this._loop = loop; this._log = log;
         state = accounts.ReadSync<byte[]?>(new TerritoryRealmReadPlan(RealmStateKind.TerritoryWars)) is { } saved
             ? JsonSerializer.Deserialize<WorldState>(saved)! : new();
-        scene.Loaded.Add(LoadedAsync);
-        scene.Loaded.Add(SiegeLoadedAsync);
-        scene.Loaded.Add(WorldLoadedAsync);
-        scene.LoadedKeys.Add(SceneKeys);
-        scene.Leaving.Add(LeavingAsync);
-        scene.Leaving.Add(SiegeLeavingAsync);
-        scene.Leaving.Add(GloryLeavingAsync);
-        scene.Leaving.Add(CannonLeavingAsync);
-        scene.Leaving.Add(VehicleLeavingAsync);
+        scene.Loaded.Subscribe(LoadedAsync);
+        scene.Loaded.Subscribe(SiegeLoadedAsync);
+        scene.Loaded.Subscribe(WorldLoadedAsync);
+        scene.LoadedKeys.Subscribe(SceneKeys);
+        scene.Leaving.Subscribe(LeavingAsync);
+        scene.Leaving.Subscribe(SiegeLeavingAsync);
+        scene.Leaving.Subscribe(GloryLeavingAsync);
+        scene.Leaving.Subscribe(CannonLeavingAsync);
+        scene.Leaving.Subscribe(VehicleLeavingAsync);
         scene.WalkBlocked = SiegeWalkBlocked;
         scene.WalkBridged = SiegeWalkBridged;
         monsters.Spares = SiegeSpares;
-        combat.Killed.Add(KilledAsync);
-        combat.Killed.Add(SiegeKilledAsync);
-        combat.Killed.Add(WorldKilledAsync);
-        combat.PlayerDied.Add(DiedAsync);
+        combat.Killed.Subscribe(KilledAsync);
+        combat.Killed.Subscribe(SiegeKilledAsync);
+        combat.Killed.Subscribe(WorldKilledAsync);
+        combat.PlayerDied.Subscribe(DiedAsync);
         // DiedAsync publishes the battle's own countdown for a recorded participant.
-        combat.ReviveInfoOwners.Add(s => s.TerritoryBattle is { } battle && s.Role is { } role && battle.State.Players.ContainsKey(role.Id));
-        combat.PlayerDied.Add(WorldDiedAsync);
-        combat.PlayerDied.Add(CannonDiedAsync);
-        combat.PlayerDied.Add(VehicleDiedAsync);
-        combat.PlayerDied.Add(PlatformLeavingAsync);
-        scene.Leaving.Add(PlatformLeavingAsync);
+        combat.ReviveInfoOwners.Subscribe(s => s.TerritoryBattle is { } battle && s.Role is { } role && battle.State.Players.ContainsKey(role.Id));
+        combat.PlayerDied.Subscribe(WorldDiedAsync);
+        combat.PlayerDied.Subscribe(CannonDiedAsync);
+        combat.PlayerDied.Subscribe(VehicleDiedAsync);
+        combat.PlayerDied.Subscribe(PlatformLeavingAsync);
+        scene.Leaving.Subscribe(PlatformLeavingAsync);
         world.PlayerEntered.Add(PlatformActivatorSeenAsync);
-        combat.GrantedSkill.Add(SeatSkill);
-        combat.AfterLethalPublication.Add(MachineDestroyedAsync);
-        combat.Killed.Add(MachineKilledAsync);
-        SiegeSettled.Add(SiegeMachinesSettled);
+        combat.GrantedSkill.Subscribe(SeatSkill);
+        combat.AfterLethalPublication.Subscribe(MachineDestroyedAsync);
+        combat.Killed.Subscribe(MachineKilledAsync);
+        SiegeSettled.Subscribe(SiegeMachinesSettled);
         world.PlayerEntered.Add(VehicleRiderSeenAsync);
-        combat.EventDamageRecorded.Add(DamageRecordedAsync);
-        combat.EventDamageRecorded.Add(SiegeDamageRecordedAsync);
-        combat.EventDamageRecorded.Add(MachineDamageRecordedAsync);
-        combat.PlayerHostile = Hostile;
-        combat.MonsterTargetAllowed = CanHitObjective;
-        combat.SkillLineBlocked = SiegeSkillLineBlocked;
-        combat.DamageAdjusters.Add((_, target, row, _, damage) => SiegeTagDamage(target, row, damage));
-        combat.PvpDealtAsync.Add(PvpRecordedAsync);
-        combat.PvpDealtAsync.Add(SiegePvpRecordedAsync);
-        combat.HealedAsync.Add(BattleHealRecordedAsync);
-        combat.HealedAsync.Add(SiegeHealRecordedAsync);
-        combat.OwnSkillAdmit = CommandSkillAdmit;
-        combat.OwnSkillCast = CommandSkillCastAsync;
-        combat.OwnSkillLanded = CommandSkillLandedAsync;
-        combat.PlayerKilled.Add(GloryKilledAsync);
-        combat.PvpDealtAsync.Add(GloryHitAsync);
-        character.StateChanged.Add(s => _ = SyncGloryAsync(s));
+        combat.EventDamageRecorded.Subscribe(DamageRecordedAsync);
+        combat.EventDamageRecorded.Subscribe(SiegeDamageRecordedAsync);
+        combat.EventDamageRecorded.Subscribe(MachineDamageRecordedAsync);
+        combat.DamageAdjusters.Subscribe((_, target, row, _, damage) => SiegeTagDamage(target, row, damage));
+        combat.PvpDealtAsync.Subscribe(PvpRecordedAsync);
+        combat.PvpDealtAsync.Subscribe(SiegePvpRecordedAsync);
+        combat.HealedAsync.Subscribe(BattleHealRecordedAsync);
+        combat.HealedAsync.Subscribe(SiegeHealRecordedAsync);
+        combat.PlayerKilled.Subscribe(GloryKilledAsync);
+        combat.PvpDealtAsync.Subscribe(GloryHitAsync);
+        character.StateChanged.Subscribe(s => _ = SyncGloryAsync(s));
         guilds.WarSideOf = WarSide;
         guilds.WarMachines = new MachineSite(this);
     }
@@ -352,10 +355,6 @@ public sealed partial class TerritoryWarsService : IGameTicker
     private long OwnId(GameSession s) => s.Role == null ? 0 : s.Guild is { } g ? g.GuildId : Own(s)?.Id ?? 0;
     private static bool Right(GuildStore.State g, long role, int right) => g.Members.TryGetValue(role, out var m)
         && (m.Official == 1 || g.Rights.GetValueOrDefault(right)?.Contains(m.Official) == true);
-    private long Param(string name, long fallback = 0) => _data.Table("PublicParamConfig").TryGetValue(name, out var v) ? (long)(GameData.Number(v) ?? fallback) : fallback;
-    private long Gvg(string name, long fallback) => _data.Table("GVGConfig").TryGetValue(name, out var v) ? (long)(GameData.Number(v) ?? fallback) : fallback;
-    private long[] ParamArray(string name) => _data.Table("PublicParamConfig").TryGetValue(name, out var v) && v.ValueKind == JsonValueKind.Array
-        ? [.. v.EnumerateArray().Select(x => (long)(GameData.Number(x) ?? 0))] : [];
     private IEnumerable<JsonElement> Zones => _data.Table("GVGWarZoneConfig").Values;
     private JsonElement? Zone(int id) => _data.Row("GVGWarZoneConfig", id);
     private int Parent(int id) => Zone(id) is { } row ? (int)GameData.Int(row, "_iBelongID") : 0;
@@ -490,7 +489,7 @@ public sealed partial class TerritoryWarsService : IGameTicker
             s.TerritoryWars = aligned;
             _seasonRoleProjectionPending.Remove(roleId);
         }
-        foreach (var handler in CampChanged) handler(s); // the quests settled at login before this state was loaded
+        foreach (var handler in CampChanged.Handlers) handler(s); // the quests settled at login before this state was loaded
         // Epoch alignment just committed this role projection. An empty outbox needs no reload
         // after that write invalidates the login snapshot; nonempty delivery still checks its source.
         if (s.TerritoryWars!.Pending.Count != 0) await DeliverAsync(s);
@@ -649,14 +648,14 @@ public sealed partial class TerritoryWarsService : IGameTicker
     private async Task SetCampAsync(GameSession s, PvpSetRoleCampReq req)
     {
         var role = LoadRole(s.Role!.Id);
-        long remain = Math.Max(0, Param("TerritoryAttackClearCD", 120) - (_clock.Now - s.LastCombatMs / 1000));
+        long remain = Math.Max(0, (Data.Config.PublicParams.Of(_data).TerritoryAttackClearCD ?? 120) - (_clock.Now - s.LastCombatMs / 1000));
         int error = (int)req.Type is < 1 or > 3 ? ErrorCodes.Parameter : s.TerritoryBattle != null ? ErrorCodes.TerritoryCampFixed
             : req.Type == EPvpRoleCampNum.Guild && Own(s) == null ? ErrorCodes.TerritoryCampGuild
-            : _clock.Now < role.LastCampChange + Param("TerritoryChangeCampCD", 10) ? ErrorCodes.TerritoryCampCooldown
+            : _clock.Now < role.LastCampChange + (Data.Config.PublicParams.Of(_data).TerritoryChangeCampCD ?? 10) ? ErrorCodes.TerritoryCampCooldown
             : remain > 0 ? ErrorCodes.TerritoryCampCombat : 0;
         if (error == 0) { role.Camp = (int)req.Type; role.LastCampChange = _clock.Now; await SaveRoleAsync(s.Role!.Id, role); s.TerritoryWars = role; }
         await Send(s, Camp, new PvpSetRoleCampResp { Result = error, Type = (EPvpRoleCampNum)role.Camp, PeaceTimeInterval = remain });
-        if (error == 0) foreach (var handler in CampChanged) handler(s);
+        if (error == 0) foreach (var handler in CampChanged.Handlers) handler(s);
     }
 
     private Task HistoryAsync(GameSession s, GetTerritoryWarsHistoryStatisticsReq req)
@@ -687,17 +686,20 @@ public sealed partial class TerritoryWarsService : IGameTicker
             var next = Copy(current);
             next.Pending.Remove(key);
             next.Paid.Add(key);
-            if (await _character.ExchangeLockedAsync(s, [], [],
-                persist: tx =>
+            if (await _character.ExchangeLockedAsync(s, new ExchangeRequest
+            {
+                Persist = tx =>
                 {
                     tx.RoleBlob(s.Role.Id, "territory_wars", JsonSerializer.SerializeToUtf8Bytes(next));
                     if (goods.Any(g => g.Count > 0 && g.Entry is not (100 or 101)))
                         tx.WithEventEconomy(new EventEconomyMutation(EventEconomy.Catalog(_data),
                             Guid.NewGuid().ToString("N"), s.Account!, s.Role.Id, "event/territory-pending-deliver",
-                            $"territory-pending-deliver:{s.Role.Id}:{key}", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                            $"territory-pending-deliver:{s.Role.Id}:{key}", _loop.NowMs,
                             [], [], [], JsonSerializer.SerializeToUtf8Bytes(new { Role = s.Role.Id, Key = key })));
                 },
-                boundGoods: [.. goods.Select(g => (g.Entry, g.Count, g.Bind))], asyncCommit: true) == null) continue;
+                BoundGoods = [.. goods.Select(g => (g.Entry, g.Count, g.Bind))],
+                AsyncCommit = true,
+            }) == null) continue;
             current = next;
         }
         s.TerritoryWars = LoadRole(s.Role.Id);

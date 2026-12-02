@@ -31,7 +31,7 @@ public sealed class PetFollowerService(World world, GameData data, FunctionServi
                 if (!pets.ListPet.ContainsKey(slot.Value)) continue;
                 // Function 33 opens on delivered quest 10104330.
                 // A persisted lineup cannot bypass the live function gate.
-                if (session.Progress == null || !functions.IsOpen(session, 33)) break;
+                if (session.Progress == null || !functions.IsOpen(session, PetService.Function)) break;
                 if (data.Row("PetBaseConfig", slot.Value) is not { } pet) continue;
                 int npcId = (int)GameData.Int(pet, "_iMonster");
                 if (data.Row("NPCConfig", npcId) is not { } npc || GameData.Int(npc, "_iNPCType") != 7) continue;
@@ -41,7 +41,7 @@ public sealed class PetFollowerService(World world, GameData data, FunctionServi
                     next = new PetFollowerActor(
                         Interlocked.Increment(ref _nextActorId), role.Id, slot.Value, npcId,
                         Math.Max(1, GameData.Int(npc, "_iCamp")), session.Position.Clone(), session.Face, // friendly fallback (inferred)
-                        GameData.Int(npc, "_iSpeed"), (int)GameData.Int(npc, "_iElement"),
+                        GameData.Int(npc, "_iSpeed"), (int)GameData.Int(npc, "_iElement"), world.Clock,
                         worldData == null ? null : scene => worldData.Map(scene)?.Nav);
                 break;
             }
@@ -52,7 +52,7 @@ public sealed class PetFollowerService(World world, GameData data, FunctionServi
 
 /// <summary>One server-driven AOI projection; no inferred pet combat, skill AI or damage.</summary>
 public sealed class PetFollowerActor(long uid, long ownerId, int petId, int npcTemplateId, long camp, Vec3 position, float face,
-    long npcSpeed = 0, int element = 0, Func<long, NavGrid?>? nav = null)
+    long npcSpeed = 0, int element = 0, TimeProvider? clock = null, Func<long, NavGrid?>? nav = null)
 {
     // Config/ComplexConfig/PublicParamConfig.lua:8896-8901: PetConfigFollow = 300.
     // Centimetres and the diagonal side/back placement are (inferred);
@@ -168,7 +168,7 @@ public sealed class PetFollowerActor(long uid, long ownerId, int petId, int npcT
             Face = Face,
             MovementInfo = new MovementInfo
             {
-                Pos = Position.Clone(), Face = Face, ServerTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                Pos = Position.Clone(), Face = Face, ServerTime = (clock ?? TimeProvider.System).GetUtcNow().ToUnixTimeMilliseconds(),
                 MoveType = MovementType.MoveTypeNone,
             },
             NotifyType = EntityBase.Types.NotifyType.All,

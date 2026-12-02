@@ -303,7 +303,7 @@ public sealed partial class DungeonTests
                 var to = pos.Clone();
                 if (info.MoveType == MovementType.MoveTypeWalk && info.MovementWalk is { } walk && info.MoveDuration > 0)
                 {
-                    float t = Math.Clamp((MonsterService.NowMs - info.ServerTime) / (float)info.MoveDuration, 0f, 1f);
+                    float t = Math.Clamp((DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - info.ServerTime) / (float)info.MoveDuration, 0f, 1f);
                     float rad = walk.Dir * MathF.PI / 180f, distance = walk.Speed * info.MoveDuration / 1000f * t;
                     to.X += MathF.Sin(rad) * distance;
                     to.Z += MathF.Cos(rad) * distance;
