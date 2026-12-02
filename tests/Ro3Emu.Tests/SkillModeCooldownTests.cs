@@ -72,7 +72,10 @@ public sealed class SkillModeCooldownTests
         using var cdStart = alice.Inbox.Expect(e => e.IsGame(CombatService.SkillCdUpdate)
             && SkillCdNotify.Parser.ParseFrom(e.Body).Infos.Any(i => i.SkillId == focusedArrowGroup && i.SkillMode == 1));
         using var exStart = alice.Inbox.Expect(e => e.IsGame(CombatService.SkillAffectedEx));
-        using var wheelStart = alice.Inbox.Expect(e => e.IsGame(SkillService.SkillDataSync));
+        bool CarriesMode1(BotEvent e) => e.IsGame(SkillService.SkillDataSync)
+            && DBSkillDataIncrement.Parser.ParseFrom(e.Body).SkillWheel?.Inc?.WhellSkills.Values
+                .Any(slot => (slot.Inc?.SkillConfigId ?? slot.All?.SkillConfigId) == focusedArrowMode1Row) == true;
+        using var wheelStart = alice.Inbox.Expect(CarriesMode1);
 
         await loop.InvokeAsync(() => buffs.AddAsync(session, unlimitedBuff, 10_000, session.Role!.Id));
         await cdStart.WaitAsync(Wait);
@@ -83,7 +86,9 @@ public sealed class SkillModeCooldownTests
         int cdIdx = Array.FindIndex(onEvents, e => e.IsGame(CombatService.SkillCdUpdate)
             && SkillCdNotify.Parser.ParseFrom(e.Body).Infos.Any(i => i.SkillId == focusedArrowGroup && i.SkillMode == 1));
         int exIdx = Array.FindIndex(onEvents, e => e.IsGame(CombatService.SkillAffectedEx));
-        int syncIdx = Array.FindIndex(onEvents, e => e.IsGame(SkillService.SkillDataSync));
+        // Hero Saga: a login-time wheel sync can still arrive after the first one was awaited; the switch's own sync is
+        // the one that carries the mode 1 row.
+        int syncIdx = Array.FindIndex(onEvents, CarriesMode1);
         Assert.True(cdIdx >= 0 && exIdx >= 0 && syncIdx >= 0);
         Assert.True(cdIdx < syncIdx, $"Expected 31113 ({cdIdx}) before 5025 ({syncIdx}) on Unlimited Shooting start.");
         Assert.True(exIdx < syncIdx, $"Expected 31132 ({exIdx}) before 5025 ({syncIdx}) on Unlimited Shooting start.");

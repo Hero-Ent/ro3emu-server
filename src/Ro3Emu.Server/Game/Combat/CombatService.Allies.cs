@@ -21,7 +21,7 @@ public sealed partial class CombatService
         bool Current() => ReferenceEquals(s.Role, role) && ReferenceEquals(s.Attachment, attachment) && !s.SceneLoading
             && s.SceneGeneration == generation && s.WorldScene == scene && _sessions.All().Contains(s);
         long before = m.Hp;
-        m.Hp = Math.Max(0, before - amount);
+        amount = m.Wound(amount); // invulnerability and the raid phases' HP guards hold here too
         bool lethal = m.Hp == 0; // reserved before the awaited settlement, like a skill hit
         try
         {

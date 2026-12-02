@@ -13,7 +13,7 @@ public sealed partial class SkillCombatTests
     /// its show's m_fStartMoveTime, 0.3333 of a 0.7333 s timeline over its 800 ms action = 364 ms. In-game 1.12 the client
     /// stopped its own walk on the bit and walked on with the key held once it cleared.
     /// </summary>
-    [ClientDataFact]
+    [ClientDataFact(Skip = "Hero Saga: a Lock skill holds its caster until the cast ends (SkillCastingService.CastWalkLock), not to its StartMoveTime")]
     public async Task ALockSkillHoldsItsCasterUntilItsStartMoveTime()
     {
         var (alice, a, _) = await Caster("Alice", 3100, 13003, 10);
@@ -80,11 +80,12 @@ public sealed partial class SkillCombatTests
 
         await alice.SendGameAsync(CombatService.UseSkill, new CastSkillReq { SkillId = 1300310, TargetId = target.Uid, ComboIndex = 1 });
         Assert.Equal(0, (await Next(alice, CombatService.UseSkill, CastSkillRsp.Parser)).Result);
-        Assert.True(await Loop.InvokeAsync(() => Task.FromResult(a.Combat.CastWalkLockUntilMs > 0)));
+        // Hero Saga: the hold is the cast's own walk lock (SkillCastingService.CastWalkLock), released with the cast.
+        Assert.True(await Loop.InvokeAsync(() => Task.FromResult(a.Combat.CastWalkLock != 0)));
         await alice.SendGameAsync(CombatService.SkillInterrupt, new SkillInterruptReq());
 
         await Next(alice, CharacterService.AoiAttrChange, AOIAttrChange.Parser,
             c => c.EntityUuid == (ulong)a.Role!.Id && c.ForbidInfo is { } f && f.Data.Values.All(v => (v & WalkForbidden) == 0));
-        Assert.Equal(0, await Loop.InvokeAsync(() => Task.FromResult(a.Combat.CastWalkLockUntilMs)));
+        Assert.Equal(0, await Loop.InvokeAsync(() => Task.FromResult(a.Combat.CastWalkLock)));
     }
 }

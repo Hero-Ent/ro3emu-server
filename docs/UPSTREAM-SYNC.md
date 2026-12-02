@@ -19,6 +19,49 @@ compartilhado. Integramos as novidades deles por **merge** (nunca cherry-pick), 
 | 2026-10-31 | `7122af4f..077e59e9` (176 commits, PRs #118-#214) | tudo com preservação dos pontos críticos | nenhum revertido; launcher e identidades mantidos | ver "Sync 2026-10-31" |
 | 2026-11-03 | `077e59e9..ff0ad473` (152 commits, PRs #215-#366) | Grupos A, C, D, E, F, G | Grupo B (Dungeons/Raids/Maya DG - já corrigidas no Hero Saga) | ver "Sync 2026-11-03" |
 | 2026-11-15 | `ff0ad473..8d21277f` (264 commits, 156 sem merges, PRs #367-#453) | tudo, com precedência das mecânicas e cenas do Hero Saga (ver abaixo) | nenhum revertido; cenas scriptadas (Aeronave, Formiga-Rainha, Maya) e o canhão client-side do upstream ficaram de fora por decisão do usuário | ver "Sync 2026-11-15" |
+| 2026-12-01 | `8d21277f..46245df4` (PRs #454-#829) | tudo, em 3 etapas e 6 merges (`778e7f4d`, `3789fb57`, `0d9ecc43`, `6356d51b`, `2ae91e94`, `a6c6b221`), com precedência das mecânicas e cenas do Hero Saga | canais de patch assinados (#531 e continuações em #576/4ca67cbc/03ee9ece) - não adotados por decisão do usuário; Shuffle/Slide/canhão RaidTrials do upstream (cenas Hero) | ver "Sync 2026-12-01" |
+
+## Sync 2026-12-01
+
+Faixa `8d21277f..46245df4` (PRs #454 a #829). Feito na branch `sync/upstream-20261201`, em três etapas:
+
+1. **Até #517** (`778e7f4d`): o que veio antes da reorganização — ciclo dia/noite, SkillCarry, cartas/guilda no topo,
+   roam/dormência de monstros (respeitando `ScriptDriven`), timeout de cena configurável, crédito de vigor.
+2. **#518-#575** (4 merges): SDK 11, hooks tipados (`AsyncHook`/`OrderedHook`), regras de combate por DI (`ICombatRule`),
+   `IRoleLifecycle`, `ServerHost` em módulos de composição, `CombatService` dividido (`CombatEffectsService`,
+   `SkillCastingService`, `PetCombatService`), `DungeonService` dividido (`RaidTrialsService`, `ScriptedDungeonService`),
+   `GameSession` enxuto (`Combat`/`Profile`/`Social`/... em `SessionState`), `Game/` em pastas por domínio, views tipadas.
+3. **#576 ao topo** (`a6c6b221`): playerbots do mundo solo, melhorador gráfico (desligado por padrão), voz no chat,
+   divisão de EXP com o grupo (agora ligada por padrão, `Ro3Emu:PartyExpShare`), avisos de chão dos chefes, expulsão de
+   masmorra já liquidada, pong antes da reserva do papel, Soul Echo do High-Energy Impact/Cross Ripper e muitas correções.
+
+Onde o código do Hero Saga foi portado:
+
+- Cenas roteirizadas Hero (Allies, Cues, Story, TestAids, Cannon) em `Game/Dungeon/ScriptedDungeonService.*`; o
+  `SceneActorUnit` do Hero (andar, idle, veículo) em `DungeonModels`; o canhão Hero ligado em `ScriptedDungeonService.WireScene`.
+- `SkillMechanics`, gatilhos (`SkillCastingService.Triggers`), armadilhas (`SkillCastingService.SceneTraps`), pendentes
+  Falcon/Warg (`CombatEffectsService.Falcon`), impactos/leap/spin (`CombatEffectsService.Effects`, `Impact`).
+- Comandos GM Hero: `!enviar` e `!step` em `Composition/HeroComposition`; `GmCommands` sem `IServiceProvider`
+  (`IsFakeAccount` vem do `FakePlayerService`); `!gvg` usa `GuildWartimeService.GvgSim`.
+- `ExpBonusService` (bônus no EXP do matador e nas partes do grupo), `FieldDummyService`, `MountBindBuffs`, `DriverMoved`
+  (ordem 25 do ciclo de vida), formatter rAthena, `/ro3emu/status` (contas, sem bots) e `/ro3emu/kick`.
+- Relógio: código Hero usa `_loop.NowMs`/`TimeProvider` (nada de `MonsterService.NowMs`/`DateTime.UtcNow` no jogo).
+
+Decisões:
+
+- **Canais assinados (#531, #576, 03ee9ece, 4ca67cbc):** não adotados (escolha do usuário). `Publisher`, `RepositoryClient`,
+  `LauncherConfig`, `ClientTools` e testes do patcher ficaram os do Hero; `ChannelSignature.cs`/`SigningKeyLoader.cs` fora.
+- **Mecânica de cast:** a do Hero manda (trava de andar `Combat.CastWalkLock`, fila de toque, andar não interrompe cast,
+  graça de 500 ms). A trava `CastWalkLockUntilMs`/`WalkHoldMs` do upstream existe mas não é usada no caminho do cast.
+- **`ApplyEffectsAsync`:** mantida a do Hero inteira (impactos, canhão, pendentes); a quebra em helpers do upstream
+  (`EffectContext`, mira por texto e ódio por dano) não entrou nesse caminho.
+- **Avisos de chefe:** `GroundWarnings`/`HitRings` do upstream primeiro; o telegrafo Hero (`WarningEffect`) só quando o
+  upstream não tem aviso para a skill (sem aviso duplo).
+- **Masmorras:** cenas Hero; Shuffle (jogo do sino do Louie) e Slide do upstream e o canhão do `RaidTrialsService` ficaram de
+  fora, com os testes deles.
+- **Launcher:** o do Hero (sem a máquina de estados do upstream); `ThrottledProgress.cs` restaurado.
+- Limites do `CodeShapeTests`/`ConfigViewTests` e snapshots de ordem de hooks/ciclo de vida atualizados com a parte Hero
+  anotada.
 
 ## Sync 2026-11-15
 

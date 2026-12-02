@@ -188,7 +188,10 @@ internal sealed class SceneActorUnit : WorldUnit
             // whose 32700 the live client sends): no born time, so it never enters a born state. A monster-type actor
             // keeps it, as MonsterUnit does.
             Face = Face, State = EntityState.Alive, BornTimeMs = EntityType == 2 ? 0 : BornMs,
-            NotifyType = EntityBase.Types.NotifyType.All, MovementInfo = Movement(NowMs),
+            NotifyType = EntityBase.Types.NotifyType.All,
+            // A Hero Saga walk in progress (Walk) shows itself; otherwise a raid trial's move or turn (ActiveMove/ActiveTurning).
+            MovementInfo = _endMs > NowMs || ActiveMove == null ? Movement(NowMs) : ActiveMove.Clone(),
+            ContinueTurningInfo = ActiveTurning?.Clone(),
         };
         if (Template is { } t)
             foreach (var (idx, value) in new (long, long)[] { (AttributeId.MaxHp, t.MaxHp), (AttributeId.Hp, t.MaxHp), (2002, t.Level), (AttributeId.Speed, t.SpeedCm),

@@ -28,7 +28,7 @@ public sealed partial class SkillCombatTests
 
     /// <summary>#645: a chant (Holy Light 1401101, _bMovement 0) pressed in mid-walk ends with Move once the walk goes on past
     /// the arrival grace while it is still chanting; it lands no hit.</summary>
-    [ClientDataFact]
+    [ClientDataFact(Skip = "Hero Saga: a _bMovement 0 skill pressed in mid-walk stops the walk and holds the caster (CastWalkLock); it is not played on the move")]
     public async Task AChantPressedInMidWalkEndsWhenTheWalkGoesOn()
     {
         var (alice, a, _) = await Caster("Alice", 4100, 14011, 1);

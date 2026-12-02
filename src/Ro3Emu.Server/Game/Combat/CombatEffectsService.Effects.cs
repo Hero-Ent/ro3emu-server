@@ -335,6 +335,33 @@ public sealed partial class CombatEffectsService
     internal List<MonsterUnit> MonstersInCastArea(GameSession s, ActiveSkillCast action) =>
         SelectEnemies(s, action, action.Request.TargetPos ?? action.Origin);
 
+    /// <summary>One cast's or field's effect application. Hero Saga keeps the upstream split into helpers and carries its own
+    /// mechanics (SkillMechanics branches, multi-hit impacts, turret shots, pendant flights, Double Attack) through it.</summary>
+    private sealed class EffectContext
+    {
+        public required GameSession Caster;
+        public required ActiveSkillCast Action;
+        public required Vec3 Center;
+        public required SkillObject? Field;
+        public required Accounts.Role CastingRole;
+        public required JsonElement Row;
+        public required string Script;
+        public required Func<bool> CurrentCaster;
+        public required Func<bool> CanApplyMoreEffects;
+        public required Func<bool> CurrentKillRecipient;
+        /// <summary>The damage each monster took from this cast, which it hates the caster for.</summary>
+        public Dictionary<MonsterUnit, long> Dealt { get; } = [];
+        // Hero Saga
+        public Impact? Impact;
+        public SkillMechanics.Mechanic? HeroMechanic;
+        /// <summary>The cast's own row's mechanic (before any talent's target-count row replaces it); none for a field.</summary>
+        public SkillMechanics.Mechanic? Mechanic;
+        public int Branch;
+        public int ShowPoint;
+        public bool CasterCondition;
+        public List<(MonsterUnit Target, long Amount, DamageHitResult Result)> Doubles { get; } = [];
+    }
+
     internal async Task ApplyEffectsAsync(GameSession s, ActiveSkillCast action, Vec3 center, SkillObject? field = null, Impact? impact = null,
         IReadOnlyList<MonsterUnit>? chosenTargets = null, IReadOnlyList<GameSession>? chosenAllies = null)
     {
@@ -343,7 +370,6 @@ public sealed partial class CombatEffectsService
             || s.SceneGeneration != action.SceneGeneration || field?.Removing == true
             || !ReferenceEquals(s.Attachment, action.Attachment) || action.Attachment?.Cancelled == true
             || action.SourceEligible?.Invoke() == false) return;
-        var row = action.Row;
         var castingRole = s.Role;
         bool CurrentCaster() => ReferenceEquals(s.Role, castingRole) && !s.SceneLoading
             && s.SceneGeneration == action.SceneGeneration && (field != null ? !field.Removing : !action.Cancelled)
@@ -356,347 +382,52 @@ public sealed partial class CombatEffectsService
             && s.SceneGeneration == action.SceneGeneration && s.WorldScene == action.WorldScene
             && ReferenceEquals(s.Attachment, action.Attachment)
             && _sessions.Contains(s);
-        string script = Script(row);
+        string script = Script(action.Row);
         // A turret's shot shows its own template's hit and projectile (CombatService.TurretMuzzleAsync); Warg Strike's hit is the capture's.
-        long show = action.Turret?.Show ?? GameData.Int(row, "_iScriptShow");
-        int showPoint = action.Turret != null ? HitEffect(show) : HitShowPoint(row);
-        var heroMechanic = SkillMechanics.For(row);
-        // Heal's enemy branch is [1] for damage, and so is its segment count; a spin's final hit is branch [1] too.
-        int branch = impact?.Branch ?? (script == "Heal" ? 1 : 0);
-        int split = impact?.Split ?? HitSplit(row, branch);
-        var targets = impact?.Forced is { } forced
-            ? (forced.Hp > 0 && !forced.Dead && CanHitMonster(s, forced) ? [forced] : new List<MonsterUnit>())
-            : chosenTargets?.Where(m => m.Hp > 0 && CanHitMonster(s, m)).ToList()
-                ?? (heroMechanic == null && ChainRadius(row) is { } chain
-                    ? SelectEnemies(s, action, FindMonster(s.WorldScene, action.Request.TargetId)?.Pos ?? center, chain)
-                    : SelectEnemies(s, action, center, field?.Trap == true ? field.Radius : null, field: field != null, maxOverride: field?.MaxTargets));
-        // "Undead-property and Demon Race monsters within the area take ranged Holy magic damage": its selector names no race.
-        if (heroMechanic == null && script == "Sanctuary") targets.RemoveAll(m => m.Template.Race != DemonRace && m.Template.Element != UndeadElement);
-        // A turret's shot is one ball at the unit aimed at (DungeonService.Cannon), never a spread over everything near it.
-        if (action.Turret != null) targets.RemoveAll(m => m.Uid != action.Request.TargetId);
-        var playerTargets = impact?.Forced != null || action.Turret != null ? [] : EffectPlayerTargets(s, action, center);
-        var alreadySlowed = GuardianPreviouslySlowed(row, targets, playerTargets);
-        if (playerTargets.Length > 0)
+        long show = action.Turret?.Show ?? GameData.Int(action.Row, "_iScriptShow");
+        var ctx = new EffectContext
         {
-            int maxTargets = checked((int)Math.Max(1, GameData.Int(row, "_iTargetMax")));
-            var selected = targets.Select(m => (Id: m.Uid, Distance: MonsterService.Distance(m, s)))
-                .Concat(playerTargets.Select(p => (Id: p.Role!.Id, Distance: PlayerDistance(s, p))))
-                .OrderBy(p => p.Distance).ThenBy(p => p.Id).Take(maxTargets).Select(p => p.Id).ToHashSet();
-            targets.RemoveAll(m => !selected.Contains(m.Uid));
-            action.PlayersStruck = [.. playerTargets.Where(p => selected.Contains(p.Role!.Id))];
-            await HitEventPlayersAsync(s, action.PlayersStruck,
-                row, action.Request.SkillId, showPoint, action.Id, CanApplyMoreEffects,
-                action.GuardianDamage == null ? null : (id, amount) => PetCombatService.RecordGuardianDamage(action, id, amount), center);
-            if (PetCombatService.IsGuardianEffect(row))
-                await GuardianPlayerDebuffsAsync(s, row, playerTargets.Where(p => selected.Contains(p.Role!.Id)),
-                    alreadySlowed, castingRole.Id, CanApplyMoreEffects);
-        }
+            Caster = s, Action = action, Center = center, Field = field, CastingRole = castingRole,
+            Row = action.Row, Script = script,
+            CurrentCaster = CurrentCaster, CanApplyMoreEffects = CanApplyMoreEffects, CurrentKillRecipient = CurrentKillRecipient,
+            Impact = impact, HeroMechanic = SkillMechanics.For(action.Row),
+            // Heal's enemy branch is [1] for damage; a spin's final hit is branch [1] too.
+            Branch = impact?.Branch ?? (script == "Heal" ? 1 : 0),
+            ShowPoint = action.Turret != null ? HitEffect(show) : HitShowPoint(action.Row),
+        };
+        var targets = SelectEffectMonsterTargets(ctx, chosenTargets);
+        var (alreadySlowed, playerTargets) = await ApplyEffectPlayerTargetsAsync(ctx, targets);
         if (!CanApplyMoreEffects()) return; // player publication can yield before any monster hit is committed
-        // Blitz Beat's falcon and Warg Strike's wolf are shown at the cast from the Genesis capture (SendFalconAsync, SendWolfAsync,
-        // upstream #451/#452): Hero Saga's generic pendant flight below would send the PendantShow a second time and restart it.
-        int pendantEffect = FalconHigh(row) || WargStrikeHigh(row) ? 0 : PendantEffect(show);
-        bool highLevel = GameData.Int(row, "_iSkillEffectLevel") > 0;
-        int skillConfigId = (int)GameData.Int(row, "_iID");
-        // A Falcon-track "bullet" is the owner's falcon flying to the target and back (CombatService.Falcon).
-        if (pendantEffect > 0 && field == null && FalconFlightMs(pendantEffect, 0) != null)
-        {
-            if (!await FalconFlightAsync(s, action, skillConfigId, highLevel, pendantEffect, targets, playerTargets, CanApplyMoreEffects)) return;
-        }
-        else if (pendantEffect > 0 && field == null && WolfRunMs(pendantEffect, 0) != null)
-        {
-            // A Wolf-track "bullet" (m_eBulletType 8) is the owner's Wolf pendant charging (verified in the client:
-            // LC_PerformEffect_Mgr.PlayPendantShow -> LC_Pendant_Manager.PendantPerform -> LC_Pendant_Wolf Perform). It is a
-            // SkillEffectDisplayNotify of type 5 (enum_DisplayEffectType.PendantShow); as a SkillFixTimeBulletNotify it
-            // drew nothing (Wolf has no bullet track), so unmounted Warg Strike showed no wolf running to the target.
-            int run = 0;
-            foreach (var target in targets)
-            {
-                await SendSkillEffectAsync(s, new SkillEffectDisplayNotify
-                {
-                    SourceId = s.Role.Id, MasterId = s.Role.Id, TargetId = target.Uid, TargetPos = target.Pos.Clone(),
-                    EffectId = pendantEffect, EffectType = 5, SkillId = skillConfigId,
-                }, highLevel);
-                run = Math.Max(run, WolfRunMs(pendantEffect, Distance(s.Position, target.Pos)) ?? 0);
-            }
-            // The damage lands when the wolf reaches the target (inferred from m_kBulletWolf's speed/time).
-            if (run > 50 && targets.Count > 0)
-            {
-                await Task.Delay(Math.Min(run, 1000));
-                if (!CanApplyMoreEffects()) return;
-            }
-        }
-        // Allies a caller chose (a talent heal's proc row has no selector template) make the cast friendly.
-        bool friendly = chosenAllies != null || Relation(row, true, true) || Relation(row, true);
-        var allies = new List<GameSession>();
-        if (friendly)
-        {
-            if (chosenAllies != null) allies.AddRange(chosenAllies.Where(p => !p.Dead && p.WorldScene == s.WorldScene));
-            else if (GameData.Int(row, "_iRelease") == 1)
-            {
-                var ally = action.Request.TargetId == s.Role.Id ? s : FindPlayer(s, action.Request.TargetId);
-                if (ally != null && Relation(row, true, ally == s)) allies.Add(ally);
-                if (ally != null && ally != s && ReachesCasterToo(script)) allies.Add(s);
-            }
-            else
-            {
-                float radius = field?.Radius ?? (float)(Numbers(row, "_kRange").FirstOrDefault(0) / 100);
-                // As SelectEnemies: an area released around the caster (_iRelease 0, 2-6) is centred on it, not on the point
-                // the client sent, which nothing checks for those releases.
-                var around = field != null || new SkillConfig(row).Release is SkillRelease.DragRect or SkillRelease.DragCircle
-                    ? center : action.Origin;
-                allies.AddRange(_world.PlayersIn(s.WorldScene).Where(p => !p.Dead && (Relation(row, true, p == s) || ReachesAlliesDespiteSelector(script))
-                    && (!PartyOnly(script) || p == s || IsSameParty(s, p))
-                    && (field != null && new SkillConfig(row).Range.Length > 1 ? SkillAreaContains(row, action.Origin, center, action.Request.Face, p.Position)
-                        : p == s || radius > 0 && Distance(p.Position, around) <= radius))
-                    .OrderBy(p => OutsideThePartyAsLast(s, p, script)).ThenBy(p => Distance(p.Position, around))
-                    .Take(FieldTargets(row) is > 0 and var fieldTargets ? fieldTargets : (int)Math.Max(1, new SkillConfig(row).TargetMax)));
-                if (allies.Count == 0 && Relation(row, true, true)) allies.Add(s);
-            }
-        }
+        if (!await PendantFlightAsync(ctx, show, targets, playerTargets)) return;
+        bool friendly = chosenAllies != null || Relation(ctx.Row, true, true) || Relation(ctx.Row, true);
+        var allies = friendly ? SelectFriendlyRecipients(ctx, chosenAllies) : [];
         var stats = _character.Stats(s);
-        int attackElement = AttackElement(s, row);
+        int attackElement = AttackElement(s, ctx.Row);
         var attacker = new CombatService.Fighter(stats[AttributeId.Atk], stats[AttributeId.Matk], stats[AttributeId.Hit], stats[AttributeId.Cri], s.Progress!.Level, attackElement)
         { FixedDamage = (s.GmCombat & GmCombatSwitches.FixedDamage) != 0, Attributes = PlayerAttributes(s, stats), Race = PlayerRace, Size = PlayerSize };
         var hit = new SkillHitInfo
         {
             SrcID = field?.Uid ?? action.SourceId, SkillId = action.Request.SkillId, SessionId = action.Id,
-            RootCtxGuid = action.Id, ComboIndex = action.Request.ComboIndex, ShowPoint = showPoint,
-            // Heals on allies are one number; damage segments only when an enemy is hit.
-            Split = targets.Count > 0 ? HitSplit(row) : 1,
-            SrcElement = attackElement,
+            RootCtxGuid = action.Id, ComboIndex = action.Request.ComboIndex, ShowPoint = ctx.ShowPoint,
+            // Hero Saga: heals on allies are one number; damage segments only when an enemy is hit.
+            Split = targets.Count > 0 ? HitSplit(ctx.Row) : 1, SrcElement = attackElement,
         };
         var killed = new List<MonsterUnit>();
-        var doubles = new List<(MonsterUnit Target, long Amount, DamageHitResult Result)>();
         var processed = new List<MonsterUnit>();
-        if (TargetCountRow != null && targets.Count > 0) row = TargetCountRow(s, row, targets.Count);
-        bool damage = impact?.NoDamage != true && (Numbers(row, "_kDamageParam1").Any(v => v > 0) || Numbers(row, "_kDamageParam2").Any(v => v > 0));
-        // The mechanic is the cast's own skill row, before any talent's target-count row replaces it.
-        var mechanic = field == null ? SkillMechanics.For(action.Row) : null;
-        bool casterCondition = mechanic?.BranchIf is { CasterBuffGroup: int needGroup } && HasBuffGroup(s, needGroup);
+        if (TargetCountRow != null && targets.Count > 0) ctx.Row = TargetCountRow(s, ctx.Row, targets.Count);
+        bool damage = impact?.NoDamage != true
+            && (Numbers(ctx.Row, "_kDamageParam1").Any(v => v > 0) || Numbers(ctx.Row, "_kDamageParam2").Any(v => v > 0));
+        ctx.Mechanic = field == null ? ctx.HeroMechanic : null;
+        ctx.CasterCondition = ctx.Mechanic?.BranchIf is { CasterBuffGroup: int needGroup } && HasBuffGroup(s, needGroup);
         try
         {
-            foreach (var target in targets)
-            {
-                if (!CanApplyMoreEffects()) break; // a previous target's awaited callback may have invalidated the caster
-                if (target.Dead || target.Hp <= 0) continue; // another awaited cast may already own this death source
-                processed.Add(target);
-                if (damage)
-                {
-                    // A bonus branch against named races/elements (Soul Strike +50% vs Undead, Magnus vs Undead/Demon).
-                    int targetBranch = mechanic is { } bm && (bm.BonusRaces.Contains(target.Template.Race) || bm.BonusElements.Contains(target.Template.Element))
-                        ? bm.BonusBranch : branch;
-                    // A conditional branch: the target's HP low enough (Sonic Blow) or a caster buff (Steal from Hiding).
-                    if (mechanic?.BranchIf is { } cond && (casterCondition
-                            || cond.TargetHpBelowBp > 0 && target.Hp * 10000 <= target.Template.MaxHp * cond.TargetHpBelowBp))
-                        targetBranch = cond.Branch;
-                    var (amount, result) = MonsterHitDamage(s, attacker, target, row, script,
-                        targetBranch != branch || impact?.Branch != null ? targetBranch : null);
-                    // Hero Saga's Double Attack, disabled: the upstream passive rule replaces it (decision D1, 2026-10-22).
-                    if (LegacyDoubleAttack && amount > 0 && field == null && impact is not { First: false } && DoubleAttackRolls(s, row) is { } second)
-                    {
-                        var (extraAmount, extraResult) = Damage(attacker, MonsterFighter(target), second);
-                        if (extraAmount > 0) { amount += extraAmount; doubles.Add((target, extraAmount, extraResult)); }
-                    }
-                    // A monster's shield (BuffService.AbsorbAsync) takes its share first.
-                    long beforeShield = amount;
-                    amount = await _buffs.AbsorbAsync(target, amount);
-                    long shieldDamage = beforeShield - amount;
-                    long beforeHp = target.Hp;
-                    target.Hp = Math.Max(0, beforeHp - amount);
-                    long effective = beforeHp - target.Hp;
-                    PetCombatService.RecordGuardianDamage(action, target.Uid, amount);
-                    if (target.Hp == 0) killed.Add(target); // reserve before awaited damage callbacks
-                    if (effective > 0 && target.Hp > 0) await _buffs.BreakHitControlsAsync(target);
-                    await SettleMonsterHitAsync(s, target, beforeHp, amount);
-                    if (CanApplyMoreEffects())
-                        foreach (var handler in DealtAsync.Handlers)
-                        {
-                            if (!CanApplyMoreEffects()) break;
-                            DealingIndependent = action.Independent;
-                            await handler(s, target, row, amount);
-                        }
-                    DealingIndependent = false;
-                    // The hit is already committed; an unchanged (even cancelled) lease
-                    // still owns its damage callback, while a replacement lease does not.
-                    if (effective > 0 && CurrentKillRecipient())
-                        foreach (var handler in MonsterDamageApplied.Handlers)
-                        {
-                            if (!CurrentKillRecipient()) break;
-                            try { await handler(s, target, effective); }
-                            catch (Exception ex) { _log.LogError(ex, "Monster damage callback failed for {Uid}", target.Uid); }
-                        }
-                    if (field is { TouchesLeft: > 0 } && result != DamageHitResult.Miss) field.TouchesLeft--;
-                    long extraShown = doubles.Where(d => d.Target == target).Sum(d => d.Amount);
-                    // A turret's hit may show a number of its own (the airship's cannon: about 9.9 million in the official video).
-                    long shownDamage = action.Turret is { Shown: > 0 } turretShot
-                        ? turretShot.Shown - TurretShownSpread + Rolls.Proc(2 * TurretShownSpread + 1) : amount - extraShown;
-                    hit.Dsts.Add(new DamageInfo
-                    {
-                        DstID = target.Uid, Damage = shownDamage, SheildDamage = shieldDamage, HitResult = result,
-                        DstElement = target.Template.Element, IsDead = target.Hp == 0 && extraShown == 0,
-                    });
-                }
-                if (CanApplyMoreEffects())
-                    foreach (var tuple in Tuples(row, "_kBuff2"))
-                        // Signum Crucis on Holy Light: "reduces the Physical DEF of Undead-property targets and Demon Race targets"
-                        if (CanApplyMoreEffects() && (script != "HolyLight2" || target.Template.Race == DemonRace || target.Template.Element == UndeadElement)
-                            && (script != "LexDivina" || !target.Template.IsBoss) // "inflicts Silence on normal monsters or players"
-                            && PetCombatService.GuardianAllowsHostileBuff(row, tuple, alreadySlowed.Contains(target.Uid))
-                            && RollHostileBuff(tuple, s, null, null, target, out int id, out int duration))
-                        {
-                            await _buffs.AddSupportAsync(target, id, duration, castingRole.Id,
-                                attributeMultiplier: GuardianPetRules.BuffMultiplier(row), guardianOwned: PetCombatService.IsGuardianEffect(row));
-                            action.StatusLanded?.Add(target.Uid);
-                        }
-                if (CanApplyMoreEffects() && row.TryGetProperty(SkillConfig.GuaranteedStatusField, out var guarantee) && action.StatusLanded?.Contains(target.Uid) == false
-                    && RollHostileBuff(guarantee, s, null, null, target, out int sureId, out int sureDuration))
-                    await _buffs.AddSupportAsync(target, sureId, sureDuration, castingRole.Id);
-                // Statuses a description names that the row's _kBuff2 lacks (Pile Bunker's 0.5 s Stun).
-                if (mechanic != null && CanApplyMoreEffects())
-                    foreach (var (buff, chance, ms) in mechanic.TargetBuffs)
-                        if (CanApplyMoreEffects() && Rolls.Proc(10000) < chance) await _buffs.ShowOnUnitAsync(target, buff, ms, castingRole.Id);
-                if (CanApplyMoreEffects() && script is ("Provoke" or "Taunt")) _monsters.Engage(target, s);
-                if (CanApplyMoreEffects() && !target.Dead && target.Hp > 0)
-                    await DisplaceTargetAsync(s, action, target, center, mechanic?.Knockback ?? field?.Knockback ?? 0, mechanic?.Pull ?? 0, field?.Pos);
-            }
-            // Buff1 is self for hostile selectors, but actual friend recipients for ally selectors (Detoxify, Blessing).
-            var buffed = new List<GameSession>(); // who a friendly buff-only cast reached: ShowBuffHitAsync plays its hit effect on them
-            foreach (var recipient in friendly ? allies : [s])
-            {
-                if (!CanApplyMoreEffects()) break;
-                if (field == null && impact?.SelfEffects != false)
-                {
-                    foreach (var tuple in Tuples(row, "_kBuff1"))
-                    {
-                        if (!CanApplyMoreEffects() || !RollBuff(tuple, out int id, out int duration)) continue;
-                        if (SkillBuffAllowed?.Invoke(s, recipient, id) == false || !JobAllowsBuff(script, id, recipient) || ComesFromALoop(script, id)) continue;
-                        if (mechanic?.AtStacks is { } gate && recipient == s && gate.Grants.Contains(id)) continue; // held for the counter
-                        if (!buffed.Contains(recipient)) buffed.Add(recipient);
-                        // "For each enemy hit, You gain a Shield": a stacking shield (Rift Impact, _iMaxStack 3) lands once per enemy, up to its stack.
-                        for (int pile = PilesFor(id, targets.Count); pile > 0 && CanApplyMoreEffects(); pile--)
-                            await ApplySkillBuffAsync(stats, recipient, id, duration, castingRole.Id);
-                    }
-                    if (mechanic?.AtStacks is { } stack && recipient == s && CanApplyMoreEffects()
-                        && s.Buffs.FirstOrDefault(b => b.ConfigId == stack.Counter) is { } counter && counter.PileCount >= stack.At)
-                    {
-                        await _buffs.RemoveAsync(s, counter);
-                        foreach (var tuple in Tuples(row, "_kBuff1"))
-                            if (tuple.GetArrayLength() >= 3 && (int)(GameData.Number(tuple[0]) ?? 0) is var grant && stack.Grants.Contains(grant))
-                                await _buffs.SetPileCountAsync(s, grant, (int)(GameData.Number(tuple[2]) ?? 0), castingRole.Id, stack.Piles);
-                    }
-                }
-                if (friendly && damage)
-                {
-                    double multiplier = HealRatio(s, recipient, row, script), flat = Numbers(row, "_kDamageParam2").FirstOrDefault();
-                    // Heal's friendly branch is P1[0]/P2[0]; its enemy branch is [1] (description + select race mask).
-                    double formula = DamageFormula.HealFactor(new SkillConfig(row), id => stats[id], s.Progress!.Level);
-                    long amount = (long)Math.Max(0, Math.Round(stats[AttributeId.Matk] * multiplier * formula / 10000 + flat));
-                    foreach (var modifier in ExtraHeal.Handlers) amount = modifier(s, amount);
-                    var healResult = DamageHitResult.Normal;
-                    if (Rolls.Crit() < HealCritRate(stats[AttributeId.Cri], stats[DamageAttributes.CritChance], new SkillConfig(row).SkillCri))
-                    {
-                        amount = (long)Math.Round(amount * HealCritMultiplier(stats[DamageAttributes.CritDamage]));
-                        healResult = DamageHitResult.Critical;
-                    }
-                    var before = _character.Stats(recipient);
-                    amount = ModifiedHealing(HealerAttributes(s), before, amount);
-                    long actual = Math.Min(amount, Math.Max(0, before[101] - before[2000]));
-                    await _character.SetHpSpAsync(recipient, before[2000] + amount, null);
-                    hit.Dsts.Add(new DamageInfo { DstID = recipient.Role!.Id, Damage = actual, DamageType = DamageType.Heal, HitResult = healResult, DstElement = 1 });
-                    Healed.Invoke(s, actual);
-                    await HealedAsync.InvokeAsync(s, actual);
-                }
-                await CleanseByTextAsync(recipient, row, script);
-                if (CleanseKinds(row) is { Length: > 0 } kinds)
-                    foreach (var buff in recipient.Buffs.Where(b => BuffConfig.Get(_data, b.ConfigId) is { } config && Cleanses(kinds, config)).ToArray())
-                        await _buffs.RemoveAsync(recipient, buff);
-            }
-            if (hit.Dsts.Count > 0)
-            {
-                foreach (var result in hit.Dsts)
-                {
-                    if (!CurrentCaster()) break;
-                    // LC_DamageStatistics._processDamage credits a registered unit only, and a player's ground unit is
-                    // none, so the caster is the source even when the hit shows the unit (inferred).
-                    await RecordDamageStatisticAsync(s, new DamageStatistics
-                    {
-                        DamageSourceId = castingRole.Id, DamageTargetId = result.DstID, DamageValue = result.Damage,
-                        DamageBeShield = result.SheildDamage, DamageType = result.DamageType, HitResult = result.HitResult, SkillId = hit.SkillId,
-                    });
-                }
-                if (hit.Dsts.All(d => d.DamageType == DamageType.Heal)) hit.ShowPoint = HealEffect(new SkillConfig(row).ScriptShow);
-                if (CurrentCaster() && hit.Dsts.Any(d => d.HitResult != DamageHitResult.Miss)) await _buffs.RecoverEnergyOnHitAsync(s, row);
-                var sourceViewers = CurrentCaster() ? _world.Viewers(s).Append(s) : [];
-                var hitViewers = processed.SelectMany(t => t.Viewers).Concat(sourceViewers).Distinct().ToArray();
-                await SendHitBulletsAsync(hitViewers, row, hit, castingRole.Id, action.Turret, processed);
-                if (hitViewers.Length > 0)
-                {
-                    var preparedHit = new PreparedMessage(SkillHit, hit);
-                    foreach (var viewer in hitViewers) await viewer.SendPreparedAsync(preparedHit);
-                }
-                if (doubles.Count > 0)
-                {
-                    // The Double Attack hit: the same swing's message again, its own number in the basic attack's font.
-                    var twice = hit.Clone();
-                    twice.Dsts.Clear();
-                    twice.Split = 1;
-                    foreach (var (target, extraAmount, extraResult) in doubles)
-                        twice.Dsts.Add(new DamageInfo { DstID = target.Uid, Damage = extraAmount, HitResult = extraResult, DstElement = target.Template.Element, IsDead = target.Hp == 0 });
-                    foreach (var viewer in hitViewers) await viewer.SendGameAsync(SkillHit, twice);
-                }
-                if (CurrentCaster() && field?.Trap == true)
-                    await ToPlayerAndViewersAsync(s, TrapDamage, new TrapDamageNtf { SkillConfigId = action.Request.SkillId, DamageValue = hit.Dsts.Sum(d => d.Damage), Pos = center.Clone() });
-            }
-            else if (friendly && field == null && buffed.Count > 0 && ShowsBuffHit(script) && CurrentCaster())
-                await ShowBuffHitAsync(s, action, row, hit, buffed, script);
-            foreach (var target in processed)
-            {
-                if (!damage) continue;
-                if (target.Hp == 0 && !target.DeathDurable) continue; // another cast is still committing that death
-                await _world.ToUnitViewersAsync(target, AoiAttrChange, MonsterService.Hp(target));
-                await FightingAsync(target);
-                if (target.Hp > 0 && CurrentCaster()) _monsters.Engage(target, s);
-            }
-            if (processed.Count > 0 && CurrentCaster()) await FightingAsync(s);
-            if (casterCondition && mechanic?.BranchIf is { Consume: true, CasterBuffGroup: int spent } && processed.Count > 0 && CurrentCaster())
-                foreach (var buff in s.Buffs.Where(b => _data.Row("BuffConfig", b.ConfigId) is { } br && GameData.Int(br, "_iBuffID") == spent).ToArray())
-                    await _buffs.RemoveAsync(s, buff);
-            // "You then lose N% of your Max HP. This HP loss cannot be fatal." (Energy Release), once per cast.
-            if (mechanic is { SelfHpLossPercent: > 0 } && impact is not { First: false } && CurrentCaster())
-            {
-                var self = _character.Stats(s);
-                long loss = self[101] * mechanic.SelfHpLossPercent / 100;
-                await _character.SetHpSpAsync(s, Math.Max(1, self[2000] - loss), null);
-            }
-            foreach (var target in killed.Where(target => target.Hp == 0 && target.DeathDurable))
-            {
-                _log.LogInformation("{Name} killed {Monster} ({Npc})", castingRole.Name, target.Uid, target.Template.NpcId);
-                await _monsters.KillAsync(target);
-                foreach (var other in _sessions.All().Where(o => o.Attack?.Target == target))
-                {
-                    other.Attack = null;
-                    await other.SendGameAsync(SkillEnd, new SkillEndNotify
-                    {
-                        SrcID = other.Role!.Id, SessionId = action.Id, Type = SkillEndNotify.Types.SkillEndType.Interrupted,
-                        InterruptedInfo = new SkillInterruptedInfo { Type = SkillInterruptedInfo.Types.SkillInterruptType.LockerInvalid },
-                    });
-                }
-                await PublishDurableKillAsync(s, target, CurrentKillRecipient);
-                await FinalizeLethalPublicationAsync(target);
-            }
+            await ApplyMonsterTargetsAsync(ctx, targets, attacker, alreadySlowed, damage, hit, processed, killed);
+            var buffed = await ApplyFriendlyRecipientsAsync(ctx, friendly ? allies : [s], stats, targets.Count, friendly, damage, hit);
+            await PublishEffectHitAsync(ctx, hit, processed, buffed, friendly, damage);
+            await ApplyHeroAfterHitAsync(ctx, processed);
+            await FinalizeKilledMonstersAsync(ctx, killed, includeInterrupts: true);
         }
-        finally
-        {
-            foreach (var target in killed.Where(target => target.Hp == 0 && target.DeathDurable))
-            {
-                if (!target.Dead)
-                    try { await _monsters.KillAsync(target); }
-                    catch (Exception ex) { _log.LogError(ex, "Could not finalize reserved monster death for {Uid}", target.Uid); }
-                // A later target/effect can fail after this source committed. Its room observers must still run.
-                await PublishDurableKillAsync(s, target, CurrentKillRecipient);
-                await FinalizeLethalPublicationAsync(target);
-            }
-        }
+        finally { await FinalizeKilledMonstersAsync(ctx, killed, includeInterrupts: false); }
         // A player's own cast: not a field, not an extra cast such as a talent proc, so procs never chain. Hero Saga: a
         // multi-hit cast (SkillMechanics hits/everyMs, spins, bounces) resolves once, on its first damage moment, and a
         // server follow-up (Independent, CastTriggeredAsync) is an extra cast too (inferred: one proc roll per cast).
@@ -712,6 +443,372 @@ public sealed partial class CombatEffectsService
                 }
             }
             finally { _resolving.Value = null; }
+        }
+    }
+
+    private List<MonsterUnit> SelectEffectMonsterTargets(EffectContext ctx, IReadOnlyList<MonsterUnit>? chosenTargets)
+    {
+        var (s, action, field) = (ctx.Caster, ctx.Action, ctx.Field);
+        var targets = ctx.Impact?.Forced is { } forced
+            ? (forced.Hp > 0 && !forced.Dead && CanHitMonster(s, forced) ? [forced] : new List<MonsterUnit>())
+            : chosenTargets?.Where(m => m.Hp > 0 && CanHitMonster(s, m)).ToList()
+                ?? (ctx.HeroMechanic == null && ChainRadius(ctx.Row) is { } chain
+                    ? SelectEnemies(s, action, FindMonster(s.WorldScene, action.Request.TargetId)?.Pos ?? ctx.Center, chain)
+                    : SelectEnemies(s, action, ctx.Center, field?.Trap == true ? field.Radius : null, field: field != null, maxOverride: field?.MaxTargets));
+        // "Undead-property and Demon Race monsters within the area take ranged Holy magic damage": its selector names no race.
+        if (ctx.HeroMechanic == null && ctx.Script == "Sanctuary")
+            targets.RemoveAll(m => m.Template.Race != DemonRace && m.Template.Element != UndeadElement);
+        // Hero Saga: a turret's shot is one ball at the unit aimed at (DungeonService.Cannon), never a spread over everything near it.
+        if (action.Turret != null) targets.RemoveAll(m => m.Uid != action.Request.TargetId);
+        return targets;
+    }
+
+    private async Task<(HashSet<long> AlreadySlowed, GameSession[] PlayerTargets)> ApplyEffectPlayerTargetsAsync(EffectContext ctx, List<MonsterUnit> targets)
+    {
+        GameSession[] playerTargets = ctx.Impact?.Forced != null || ctx.Action.Turret != null ? [] : EffectPlayerTargets(ctx.Caster, ctx.Action, ctx.Center);
+        var alreadySlowed = GuardianPreviouslySlowed(ctx.Row, targets, playerTargets);
+        if (playerTargets.Length == 0) return (alreadySlowed, playerTargets);
+        // A text area counts its own targets around its locked one, which comes first; any other area, the row's nearest the caster.
+        var aim = AimTextArea(ctx.Caster, ctx.Action, ctx.Center);
+        int maxTargets = aim?.Area.Count ?? checked((int)Math.Max(1, GameData.Int(ctx.Row, "_iTargetMax")));
+        var from = aim?.Around ?? ctx.Caster.Position;
+        long locked = ctx.Action.Request.TargetId;
+        var selected = targets.Select(m => (Id: m.Uid, Distance: m.Uid == locked && aim != null ? -1f : Distance(from, m.Pos)))
+            .Concat(playerTargets.Select(p => p.Role is { } r
+                ? (Id: r.Id, Distance: r.Id == locked && aim != null ? -1f : Distance(from, p.Position)) : (Id: 0L, Distance: float.MaxValue)))
+            .OrderBy(p => p.Distance).ThenBy(p => p.Id).Take(Math.Max(1, maxTargets)).Select(p => p.Id).ToHashSet();
+        targets.RemoveAll(m => !selected.Contains(m.Uid));
+        ctx.Action.PlayersStruck = [.. playerTargets.Where(p => selected.Contains(p.Role!.Id))];
+        await HitEventPlayersAsync(ctx.Caster, ctx.Action.PlayersStruck,
+            ctx.Row, ctx.Action.Request.SkillId, ctx.ShowPoint, ctx.Action.Id, ctx.CanApplyMoreEffects,
+            ctx.Action.GuardianDamage == null ? null : (id, amount) => PetCombatService.RecordGuardianDamage(ctx.Action, id, amount), ctx.Center);
+        if (PetCombatService.IsGuardianEffect(ctx.Row))
+            await GuardianPlayerDebuffsAsync(ctx.Caster, ctx.Row, playerTargets.Where(p => selected.Contains(p.Role!.Id)),
+                alreadySlowed, ctx.CastingRole.Id, ctx.CanApplyMoreEffects);
+        return (alreadySlowed, playerTargets);
+    }
+
+    /// <summary>Hero Saga: a pendant "bullet" (the falcon's flight, the wolf's run) shown before the hit lands; false when the
+    /// caster can apply no more effects once it arrives.</summary>
+    private async Task<bool> PendantFlightAsync(EffectContext ctx, long show, List<MonsterUnit> targets, GameSession[] playerTargets)
+    {
+        var (s, action, row) = (ctx.Caster, ctx.Action, ctx.Row);
+        // Blitz Beat's falcon and Warg Strike's wolf are shown at the cast from the Genesis capture (SendFalconAsync, SendWolfAsync,
+        // upstream #451/#452): Hero Saga's generic pendant flight below would send the PendantShow a second time and restart it.
+        int pendantEffect = FalconHigh(row) || WargStrikeHigh(row) ? 0 : PendantEffect(show);
+        if (pendantEffect <= 0 || ctx.Field != null) return true;
+        bool highLevel = GameData.Int(row, "_iSkillEffectLevel") > 0;
+        int skillConfigId = (int)GameData.Int(row, "_iID");
+        // A Falcon-track "bullet" is the owner's falcon flying to the target and back (CombatService.Falcon).
+        if (FalconFlightMs(pendantEffect, 0) != null)
+            return await FalconFlightAsync(s, action, skillConfigId, highLevel, pendantEffect, targets, playerTargets, ctx.CanApplyMoreEffects);
+        if (WolfRunMs(pendantEffect, 0) == null) return true;
+        // A Wolf-track "bullet" (m_eBulletType 8) is the owner's Wolf pendant charging (verified in the client:
+        // LC_PerformEffect_Mgr.PlayPendantShow -> LC_Pendant_Manager.PendantPerform -> LC_Pendant_Wolf Perform). It is a
+        // SkillEffectDisplayNotify of type 5 (enum_DisplayEffectType.PendantShow); as a SkillFixTimeBulletNotify it
+        // drew nothing (Wolf has no bullet track), so unmounted Warg Strike showed no wolf running to the target.
+        int run = 0;
+        foreach (var target in targets)
+        {
+            await SendSkillEffectAsync(s, new SkillEffectDisplayNotify
+            {
+                SourceId = s.Role!.Id, MasterId = s.Role.Id, TargetId = target.Uid, TargetPos = target.Pos.Clone(),
+                EffectId = pendantEffect, EffectType = 5, SkillId = skillConfigId,
+            }, highLevel);
+            run = Math.Max(run, WolfRunMs(pendantEffect, Distance(s.Position, target.Pos)) ?? 0);
+        }
+        // The damage lands when the wolf reaches the target (inferred from m_kBulletWolf's speed/time).
+        if (run > 50 && targets.Count > 0)
+        {
+            await Task.Delay(Math.Min(run, 1000));
+            if (!ctx.CanApplyMoreEffects()) return false;
+        }
+        return true;
+    }
+
+    private List<GameSession> SelectFriendlyRecipients(EffectContext ctx, IReadOnlyList<GameSession>? chosenAllies)
+    {
+        var s = ctx.Caster;
+        var allies = new List<GameSession>();
+        if (chosenAllies != null)
+        {
+            allies.AddRange(chosenAllies.Where(p => !p.Dead && p.WorldScene == s.WorldScene));
+            return allies;
+        }
+        if (GameData.Int(ctx.Row, "_iRelease") == 1)
+        {
+            var ally = ctx.Action.Request.TargetId == ctx.CastingRole.Id ? s : FindPlayer(s, ctx.Action.Request.TargetId);
+            if (ally != null && Relation(ctx.Row, true, ally == s)) allies.Add(ally);
+            if (ally != null && ally != s && ReachesCasterToo(ctx.Script)) allies.Add(s);
+            return allies;
+        }
+        float radius = ctx.Field?.Radius ?? (float)(Numbers(ctx.Row, "_kRange").FirstOrDefault(0) / 100);
+        // As SelectEnemies: an area released around the caster (_iRelease 0, 2-6) is centred on it, not on the point
+        // the client sent, which nothing checks for those releases.
+        var around = ctx.Field != null || new SkillConfig(ctx.Row).Release is SkillRelease.DragRect or SkillRelease.DragCircle
+            ? ctx.Center : ctx.Action.Origin;
+        bool rectangle = ctx.Field != null && new SkillConfig(ctx.Row).Range.Length > 1;
+        allies.AddRange(AlliesAround(s, ctx.Row, ctx.Script, around, p => rectangle
+            ? SkillAreaContains(ctx.Row, ctx.Action.Origin, ctx.Center, ctx.Action.Request.Face, p.Position)
+            : p == s || radius > 0 && Distance(p.Position, around) <= radius));
+        if (allies.Count == 0 && Relation(ctx.Row, true, true)) allies.Add(s);
+        return allies;
+    }
+
+    private async Task ApplyMonsterTargetsAsync(EffectContext ctx, List<MonsterUnit> targets, CombatService.Fighter attacker,
+        HashSet<long> alreadySlowed, bool damage, SkillHitInfo hit, List<MonsterUnit> processed, List<MonsterUnit> killed)
+    {
+        var s = ctx.Caster;
+        foreach (var target in targets)
+        {
+            if (!ctx.CanApplyMoreEffects()) break; // a previous target's awaited callback may have invalidated the caster
+            if (target.Dead || target.Hp <= 0) continue; // another awaited cast may already own this death source
+            processed.Add(target);
+            if (damage) await ApplyMonsterHitDamageAsync(ctx, target, attacker, hit, killed);
+            if (ctx.CanApplyMoreEffects())
+                foreach (var tuple in HostileBuffs(ctx.Row))
+                    // Signum Crucis on Holy Light: "reduces the Physical DEF of Undead-property targets and Demon Race targets"
+                    if (ctx.CanApplyMoreEffects() && (ctx.Script != "HolyLight2" || target.Template.Race == DemonRace || target.Template.Element == UndeadElement)
+                        && (ctx.Script != "LexDivina" || !target.Template.IsBoss) // "inflicts Silence on normal monsters or players"
+                        && PetCombatService.GuardianAllowsHostileBuff(ctx.Row, tuple, alreadySlowed.Contains(target.Uid))
+                        && RollHostileBuff(tuple, s, null, null, target, out int id, out int duration))
+                    {
+                        await _buffs.AddSupportAsync(target, id, duration, ctx.CastingRole.Id,
+                            attributeMultiplier: GuardianPetRules.BuffMultiplier(ctx.Row), guardianOwned: PetCombatService.IsGuardianEffect(ctx.Row));
+                        ctx.Action.StatusLanded?.Add(target.Uid);
+                    }
+            if (ctx.CanApplyMoreEffects() && ctx.Row.TryGetProperty(SkillConfig.GuaranteedStatusField, out var guarantee)
+                && ctx.Action.StatusLanded?.Contains(target.Uid) == false
+                && RollHostileBuff(guarantee, s, null, null, target, out int sureId, out int sureDuration))
+                await _buffs.AddSupportAsync(target, sureId, sureDuration, ctx.CastingRole.Id);
+            // Hero Saga: statuses a description names that the row's _kBuff2 lacks (Pile Bunker's 0.5 s Stun).
+            if (ctx.Mechanic != null && ctx.CanApplyMoreEffects())
+                foreach (var (buff, chance, ms) in ctx.Mechanic.TargetBuffs)
+                    if (ctx.CanApplyMoreEffects() && Rolls.Proc(10000) < chance) await _buffs.ShowOnUnitAsync(target, buff, ms, ctx.CastingRole.Id);
+            if (ctx.CanApplyMoreEffects() && ctx.Script is ("Provoke" or "Taunt")) _monsters.Provoke(target, s);
+            if (ctx.CanApplyMoreEffects() && !target.Dead && target.Hp > 0)
+                await DisplaceTargetAsync(s, ctx.Action, target, ctx.Center, ctx.Mechanic?.Knockback ?? ctx.Field?.Knockback ?? 0,
+                    ctx.Mechanic?.Pull ?? 0, ctx.Field?.Pos);
+        }
+    }
+
+    private async Task ApplyMonsterHitDamageAsync(EffectContext ctx, MonsterUnit target, CombatService.Fighter attacker,
+        SkillHitInfo hit, List<MonsterUnit> killed)
+    {
+        var (s, action, field, mechanic) = (ctx.Caster, ctx.Action, ctx.Field, ctx.Mechanic);
+        // Hero Saga: a bonus branch against named races/elements (Soul Strike +50% vs Undead, Magnus vs Undead/Demon).
+        int targetBranch = mechanic is { } bm && (bm.BonusRaces.Contains(target.Template.Race) || bm.BonusElements.Contains(target.Template.Element))
+            ? bm.BonusBranch : ctx.Branch;
+        // A conditional branch: the target's HP low enough (Sonic Blow) or a caster buff (Steal from Hiding).
+        if (mechanic?.BranchIf is { } cond && (ctx.CasterCondition
+                || cond.TargetHpBelowBp > 0 && target.Hp * 10000 <= target.Template.MaxHp * cond.TargetHpBelowBp))
+            targetBranch = cond.Branch;
+        var (amount, result) = MonsterHitDamage(s, attacker, target, ctx.Row, ctx.Script,
+            targetBranch != ctx.Branch || ctx.Impact?.Branch != null ? targetBranch : null);
+        // Hero Saga's Double Attack, disabled: the upstream passive rule replaces it (decision D1, 2026-10-22).
+        if (LegacyDoubleAttack && amount > 0 && field == null && ctx.Impact is not { First: false } && DoubleAttackRolls(s, ctx.Row) is { } second)
+        {
+            var (extraAmount, extraResult) = Damage(attacker, MonsterFighter(target), second);
+            if (extraAmount > 0) { amount += extraAmount; ctx.Doubles.Add((target, extraAmount, extraResult)); }
+        }
+        long beforeShield = amount;
+        if (!target.Invulnerable) amount = await _buffs.AbsorbAsync(target, amount); // a protected unit keeps its shield too
+        long shieldDamage = beforeShield - amount;
+        long beforeHp = target.Hp;
+        amount = target.Wound(amount);
+        long effective = beforeHp - target.Hp;
+        PetCombatService.RecordGuardianDamage(action, target.Uid, amount);
+        ctx.Dealt[target] = amount;
+        if (target.Hp == 0) killed.Add(target); // reserve before awaited damage callbacks
+        if (effective > 0 && target.Hp > 0) await _buffs.BreakHitControlsAsync(target);
+        await SettleMonsterHitAsync(s, target, beforeHp, amount);
+        if (ctx.CanApplyMoreEffects())
+            foreach (var handler in DealtAsync.Handlers)
+            {
+                if (!ctx.CanApplyMoreEffects()) break;
+                DealingIndependent = action.Independent;
+                await handler(s, target, ctx.Row, amount);
+            }
+        DealingIndependent = false;
+        // The hit is already committed; an unchanged (even cancelled) lease
+        // still owns its damage callback, while a replacement lease does not.
+        if (effective > 0 && ctx.CurrentKillRecipient())
+            foreach (var handler in MonsterDamageApplied.Handlers)
+            {
+                if (!ctx.CurrentKillRecipient()) break;
+                try { await handler(s, target, effective); }
+                catch (Exception ex) { _log.LogError(ex, "Monster damage callback failed for {Uid}", target.Uid); }
+            }
+        if (field is { TouchesLeft: > 0 } && result != DamageHitResult.Miss) field.TouchesLeft--;
+        long extraShown = ctx.Doubles.Where(d => d.Target == target).Sum(d => d.Amount);
+        // Hero Saga: a turret's hit may show a number of its own (the airship's cannon: about 9.9 million in the official video).
+        long shownDamage = action.Turret is { Shown: > 0 } turretShot
+            ? turretShot.Shown - TurretShownSpread + Rolls.Proc(2 * TurretShownSpread + 1) : amount - extraShown;
+        hit.Dsts.Add(new DamageInfo
+        {
+            DstID = target.Uid, Damage = shownDamage, SheildDamage = shieldDamage, HitResult = result,
+            DstElement = target.Template.Element, IsDead = target.Hp == 0 && extraShown == 0,
+        });
+    }
+
+    private async Task<List<GameSession>> ApplyFriendlyRecipientsAsync(EffectContext ctx, List<GameSession> recipients,
+        StatSheet stats, int enemiesHit, bool friendly, bool damage, SkillHitInfo hit)
+    {
+        var (s, mechanic) = (ctx.Caster, ctx.Mechanic);
+        // Buff1 is self for hostile selectors, but actual friend recipients for ally selectors (Detoxify, Blessing).
+        var buffed = new List<GameSession>(); // who a friendly buff-only cast reached: ShowBuffHitAsync plays its hit effect on them
+        foreach (var recipient in recipients)
+        {
+            if (!ctx.CanApplyMoreEffects()) break;
+            if (ctx.Field == null && ctx.Impact?.SelfEffects != false)
+            {
+                foreach (var tuple in Tuples(ctx.Row, "_kBuff1"))
+                {
+                    if (!ctx.CanApplyMoreEffects() || !RollBuff(tuple, out int id, out int duration)) continue;
+                    if (SkillBuffAllowed?.Invoke(s, recipient, id) == false || !JobAllowsBuff(ctx.Script, id, recipient) || ComesFromALoop(ctx.Script, id)
+                        || ResonanceBuffAllowed?.Invoke(s, recipient, id, ctx.Action.Id) == false || recipient != s && BuffsTheCasterOnly(ctx.Script)) continue;
+                    if (mechanic?.AtStacks is { } gate && recipient == s && gate.Grants.Contains(id)) continue; // Hero Saga: held for the counter
+                    if (!buffed.Contains(recipient)) buffed.Add(recipient);
+                    // "For each enemy hit, You gain a Shield": a stacking shield (Rift Impact, _iMaxStack 3) lands once per enemy, up to its stack.
+                    for (int pile = PilesFor(id, enemiesHit); pile > 0 && ctx.CanApplyMoreEffects(); pile--)
+                        await ApplySkillBuffAsync(stats, recipient, id, duration, ctx.CastingRole.Id);
+                }
+                if (mechanic?.AtStacks is { } stack && recipient == s && ctx.CanApplyMoreEffects()
+                    && s.Buffs.FirstOrDefault(b => b.ConfigId == stack.Counter) is { } counter && counter.PileCount >= stack.At)
+                {
+                    await _buffs.RemoveAsync(s, counter);
+                    foreach (var tuple in Tuples(ctx.Row, "_kBuff1"))
+                        if (tuple.GetArrayLength() >= 3 && (int)(GameData.Number(tuple[0]) ?? 0) is var grant && stack.Grants.Contains(grant))
+                            await _buffs.SetPileCountAsync(s, grant, (int)(GameData.Number(tuple[2]) ?? 0), ctx.CastingRole.Id, stack.Piles);
+                }
+            }
+            if (friendly && damage)
+            {
+                double multiplier = HealRatio(s, recipient, ctx.Row, ctx.Script), flat = Numbers(ctx.Row, "_kDamageParam2").FirstOrDefault();
+                // Heal's friendly branch is P1[0]/P2[0]; its enemy branch is [1] (description + select race mask).
+                double formula = DamageFormula.HealFactor(new SkillConfig(ctx.Row), id => stats[id], s.Progress!.Level);
+                long amount = (long)Math.Max(0, Math.Round(stats[AttributeId.Matk] * multiplier * formula / 10000 + flat));
+                foreach (var modifier in ExtraHeal.Handlers) amount = modifier(s, amount);
+                var healResult = DamageHitResult.Normal;
+                if (Rolls.Crit() < HealCritRate(stats[AttributeId.Cri], stats[DamageAttributes.CritChance], new SkillConfig(ctx.Row).SkillCri))
+                {
+                    amount = (long)Math.Round(amount * HealCritMultiplier(stats[DamageAttributes.CritDamage]));
+                    healResult = DamageHitResult.Critical;
+                }
+                var before = _character.Stats(recipient);
+                amount = ModifiedHealing(HealerAttributes(s), before, amount);
+                long actual = Math.Min(amount, Math.Max(0, before[101] - before[2000]));
+                await _character.SetHpSpAsync(recipient, before[2000] + amount, null);
+                hit.Dsts.Add(new DamageInfo { DstID = recipient.Role!.Id, Damage = actual, DamageType = DamageType.Heal, HitResult = healResult, DstElement = 1 });
+                Healed.Invoke(s, actual);
+                HealedRecipient.Invoke(s, recipient, actual);
+                _monsters.AddHealHatred(s, recipient, actual);
+                await HealedAsync.InvokeAsync(s, actual);
+            }
+            if (recipient == s || !BuffsTheCasterOnly(ctx.Script)) await CleanseByTextAsync(recipient, ctx.Row, ctx.Script);
+            if (CleanseKinds(ctx.Row) is { Length: > 0 } kinds)
+                foreach (var buff in recipient.Buffs.Where(b => BuffConfig.Get(_data, b.ConfigId) is { } config && Cleanses(kinds, config)).ToArray())
+                    await _buffs.RemoveAsync(recipient, buff);
+        }
+        return buffed;
+    }
+
+    private async Task PublishEffectHitAsync(EffectContext ctx, SkillHitInfo hit, List<MonsterUnit> processed,
+        List<GameSession> buffed, bool friendly, bool damage)
+    {
+        var s = ctx.Caster;
+        if (hit.Dsts.Count > 0)
+        {
+            foreach (var result in hit.Dsts)
+            {
+                if (!ctx.CurrentCaster()) break;
+                // LC_DamageStatistics._processDamage credits a registered unit only, and a player's ground unit is
+                // none, so the caster is the source even when the hit shows the unit (inferred).
+                await RecordDamageStatisticAsync(s, new DamageStatistics
+                {
+                    DamageSourceId = ctx.CastingRole.Id, DamageTargetId = result.DstID, DamageValue = result.Damage,
+                    DamageBeShield = result.SheildDamage, DamageType = result.DamageType, HitResult = result.HitResult, SkillId = hit.SkillId,
+                });
+            }
+            if (hit.Dsts.All(d => d.DamageType == DamageType.Heal)) hit.ShowPoint = HealEffect(new SkillConfig(ctx.Row).ScriptShow);
+            if (ctx.CurrentCaster() && hit.Dsts.Any(d => d.HitResult != DamageHitResult.Miss)) await _buffs.RecoverEnergyOnHitAsync(s, ctx.Row);
+            var sourceViewers = ctx.CurrentCaster() ? _world.Viewers(s).Append(s) : [];
+            var hitViewers = processed.SelectMany(t => t.Viewers).Concat(sourceViewers).Distinct().ToArray();
+            await SendHitBulletsAsync(hitViewers, ctx.Row, hit, ctx.CastingRole.Id, ctx.Action.Turret, processed);
+            if (hitViewers.Length > 0)
+            {
+                var preparedHit = new PreparedMessage(SkillHit, hit);
+                foreach (var viewer in hitViewers) await viewer.SendPreparedAsync(preparedHit);
+            }
+            if (ctx.Doubles.Count > 0)
+            {
+                // Hero Saga: the Double Attack hit, the same swing's message again with its own number in the basic attack's font.
+                var twice = hit.Clone();
+                twice.Dsts.Clear();
+                twice.Split = 1;
+                foreach (var (target, extraAmount, extraResult) in ctx.Doubles)
+                    twice.Dsts.Add(new DamageInfo { DstID = target.Uid, Damage = extraAmount, HitResult = extraResult, DstElement = target.Template.Element, IsDead = target.Hp == 0 });
+                foreach (var viewer in hitViewers) await viewer.SendGameAsync(SkillHit, twice);
+            }
+            if (ctx.CurrentCaster() && ctx.Field?.Trap == true)
+                await ToPlayerAndViewersAsync(s, TrapDamage, new TrapDamageNtf { SkillConfigId = ctx.Action.Request.SkillId, DamageValue = hit.Dsts.Sum(d => d.Damage), Pos = ctx.Center.Clone() });
+        }
+        else if (friendly && ctx.Field == null && buffed.Count > 0 && ShowsBuffHit(ctx.Script) && ctx.CurrentCaster())
+            await ShowBuffHitAsync(s, ctx.Action, ctx.Row, hit, buffed, ctx.Script);
+        foreach (var target in processed)
+        {
+            if (!damage) continue;
+            if (target.Hp == 0 && !target.DeathDurable) continue; // another cast is still committing that death
+            await _world.ToUnitViewersAsync(target, AoiAttrChange, MonsterService.Hp(target));
+            await FightingAsync(target);
+            if (target.Hp > 0 && ctx.CurrentCaster()) _monsters.AddHatred(target, s, ctx.Dealt.GetValueOrDefault(target));
+        }
+        if (processed.Count > 0 && ctx.CurrentCaster()) await FightingAsync(s);
+    }
+
+    /// <summary>Hero Saga: what a SkillMechanics row does once its hit is out: a spent caster buff (Steal from Hiding) and a
+    /// non-fatal HP cost (Energy Release), once per cast.</summary>
+    private async Task ApplyHeroAfterHitAsync(EffectContext ctx, List<MonsterUnit> processed)
+    {
+        var (s, mechanic) = (ctx.Caster, ctx.Mechanic);
+        if (ctx.CasterCondition && mechanic?.BranchIf is { Consume: true, CasterBuffGroup: int spent } && processed.Count > 0 && ctx.CurrentCaster())
+            foreach (var buff in s.Buffs.Where(b => _data.Row("BuffConfig", b.ConfigId) is { } br && GameData.Int(br, "_iBuffID") == spent).ToArray())
+                await _buffs.RemoveAsync(s, buff);
+        // "You then lose N% of your Max HP. This HP loss cannot be fatal." (Energy Release), once per cast.
+        if (mechanic is { SelfHpLossPercent: > 0 } && ctx.Impact is not { First: false } && ctx.CurrentCaster())
+        {
+            var self = _character.Stats(s);
+            long loss = self[101] * mechanic.SelfHpLossPercent / 100;
+            await _character.SetHpSpAsync(s, Math.Max(1, self[2000] - loss), null);
+        }
+    }
+
+    private async Task FinalizeKilledMonstersAsync(EffectContext ctx, List<MonsterUnit> killed, bool includeInterrupts)
+    {
+        foreach (var target in killed.Where(target => target.Hp == 0 && target.DeathDurable))
+        {
+            if (includeInterrupts)
+            {
+                _log.LogInformation("{Name} killed {Monster} ({Npc})", ctx.CastingRole.Name, target.Uid, target.Template.NpcId);
+                await _monsters.KillAsync(target);
+                foreach (var other in _sessions.All().Where(o => o.Attack?.Target == target))
+                {
+                    other.Attack = null;
+                    await other.SendGameAsync(SkillEnd, new SkillEndNotify
+                    {
+                        SrcID = other.Role!.Id, SessionId = ctx.Action.Id, Type = SkillEndNotify.Types.SkillEndType.Interrupted,
+                        InterruptedInfo = new SkillInterruptedInfo { Type = SkillInterruptedInfo.Types.SkillInterruptType.LockerInvalid },
+                    });
+                }
+            }
+            else if (!target.Dead)
+            {
+                try { await _monsters.KillAsync(target); }
+                catch (Exception ex) { _log.LogError(ex, "Could not finalize reserved monster death for {Uid}", target.Uid); }
+            }
+            // A later target/effect can fail after this source committed. Its room observers must still run.
+            await PublishDurableKillAsync(ctx.Caster, target, ctx.CurrentKillRecipient);
+            await FinalizeLethalPublicationAsync(target);
         }
     }
 

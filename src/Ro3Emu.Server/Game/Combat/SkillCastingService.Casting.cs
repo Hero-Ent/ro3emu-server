@@ -138,9 +138,10 @@ public sealed partial class SkillCastingService
             counter = own == null && _combat.CountersBlock(s, row.Value);
             if (own == null && CooldownEnd(s, group, mode) > Now && !counter) error = ErrorCodes.SkillCooldown;
             else if (own == null && Now < s.SwingLockUntilMs - SwingJitterMs && new SkillConfig(row.Value).IsNormalAttack(_data)) error = ErrorCodes.SkillBusy;
-            else if (s.SkillCast is { Cancelled: false } active && InterruptibleAt(active, req.SkillId) is var free && free > Now)
+            else if (!counter && s.SkillCast is { Cancelled: false } active && InterruptibleAt(active, req.SkillId) is var free && free > Now)
             {
                 // Hero Saga: a press during a skill that cannot be cut yet is held until it can (QueueCast), up to MaxCacheSkillTime.
+                // Shield Block's counter tap is never held: it goes through at once and ends the block (CombatService.ShieldBlock).
                 if (free - Now <= MaxQueuedCastMs) { QueueCast(s, request, free - Now); return; }
                 error = ErrorCodes.SkillBusy;
             }

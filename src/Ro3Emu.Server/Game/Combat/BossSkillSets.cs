@@ -390,7 +390,7 @@ public sealed partial class BossSkillSets(GameData data, BossSkillOptions option
         int warnEffect = warn is { EffectId: > 0, InTimeline: false } ? warn.EffectId : 0;
         // The server's own ground warnings (BossSkillSets.Warnings) come first; Hero Saga's telegraph is the fallback.
         var groundWarnings = GroundWarnings(skill.ScriptShow, template, chant, action, HitMoments(template, chant, action, 0));
-        if (groundWarnings.Length > 0) warnEffect = 0;
+        if (groundWarnings.Length > 0 || ShowDrawsOwnWarnings(template)) warnEffect = 0;
         int warnMs = warnEffect > 0 ? Math.Max(400, warn.DurationMs) : 0;
         var hits = HitMoments(template, chant, action, warnMs);
         return new BossSkill

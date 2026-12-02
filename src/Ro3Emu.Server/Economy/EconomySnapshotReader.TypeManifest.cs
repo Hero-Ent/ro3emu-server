@@ -110,7 +110,9 @@ public static partial class EconomySnapshotReader
     // the marker).
     // Treasure hunt: role.activity_runtime AdventureTreasureCursor PendingMonsterScene/X/Y/Z name the map and place a pending
     // monster was dug up at, where one lost to a restart comes back (#782). A position, no balance and no asset.
-    public const string ExpectedFormatManifestHash = "10422F38F720C51897F1FC39C5B0A777A8391AE1BCA69F567AC0734920D2858F";
+    // Hero Saga: the same shapes plus the Hero fields (TaskRuntime.GmResets and the scripted-scene state), none of them a
+    // balance or an asset.
+    public const string ExpectedFormatManifestHash = "EC84A1F93480D90726D756B91E8510FD3B49B51B51D3527EC58893524B33A9D9";
     public static string FormatManifestHash => State.FormatManifestHash;
 
     private sealed partial class State

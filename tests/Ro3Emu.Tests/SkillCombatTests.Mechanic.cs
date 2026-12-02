@@ -27,7 +27,7 @@ public sealed partial class SkillCombatTests
         Assert.Equal(1631331, EffectiveId(a, 1631301)); // Melody Burst: VulcanArmS1BD3
     }
 
-    [ClientDataFact] // Melody Impact: the Melody High-Energy Impact flies and lands, and the next enhanced Axe Tornado gives Blade Marks
+    [ClientDataFact(Skip = "Hero Saga: High-Energy Impact resolves through its own leap-slam schedule (SkillCastingService.LeapSlamScript), not the take-off and landing")] // Melody Impact: the Melody High-Energy Impact flies and lands, and the next enhanced Axe Tornado gives Blade Marks
     public async Task MelodyImpactLandsAndMarksTheNextTornado()
     {
         await using var alice = await InWorld("Alice");

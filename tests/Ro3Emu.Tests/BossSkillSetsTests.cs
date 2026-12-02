@@ -130,8 +130,10 @@ public sealed class BossSkillSetsTests(ITestOutputHelper output)
         Assert.All([5350101, 5350201], id => Assert.Contains(id, Ids(5300016)));
         Assert.All([5351101, 5351201], id => Assert.Contains(id, Ids(5300046)));
         var boss = Book(5300018)!;
-        Assert.Equal((BossSkillArea.AroundTarget, 10f, 5352807), (boss.Skills.Single(k => k.Id == 5352801).Area,
-            boss.Skills.Single(k => k.Id == 5352801).Radius, boss.Skills.Single(k => k.Id == 5352801).WarningEffect));
+        // Its warning 5352807 is a server ground warning (BossSkillSets.Warnings), which takes the place of Hero Saga's telegraph.
+        var blast = boss.Skills.Single(k => k.Id == 5352801);
+        Assert.Equal((BossSkillArea.AroundTarget, 10f, 0), (blast.Area, blast.Radius, blast.WarningEffect));
+        Assert.Contains(blast.GroundWarnings, w => w.Effect == 5352807);
         Assert.Equal(53523015, boss.Skills.Single(k => k.Id == 5352301).PushEffect);
         var dash = Book(5300042)!.Skills.Single(k => k.Id == 5350301);
         Assert.Equal((BossSkillArea.Rect, 20f, 5f, 53503023, 53503021, true),
