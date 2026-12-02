@@ -525,7 +525,11 @@ public sealed partial class CombatEffectsService
                     // A turret's hit may show a number of its own (the airship's cannon: about 9.9 million in the official video).
                     long shownDamage = action.Turret is { Shown: > 0 } turretShot
                         ? turretShot.Shown - TurretShownSpread + Rolls.Proc(2 * TurretShownSpread + 1) : amount - extraShown;
-                    hit.Dsts.Add(new DamageInfo { DstID = target.Uid, Damage = shownDamage, SheildDamage = shieldDamage, HitResult = result, DstElement = target.Template.Element, IsDead = target.Hp == 0 && extraShown == 0 });
+                    hit.Dsts.Add(new DamageInfo
+                    {
+                        DstID = target.Uid, Damage = shownDamage, SheildDamage = shieldDamage, HitResult = result,
+                        DstElement = target.Template.Element, IsDead = target.Hp == 0 && extraShown == 0,
+                    });
                 }
                 if (CanApplyMoreEffects())
                     foreach (var tuple in Tuples(row, "_kBuff2"))
@@ -992,7 +996,8 @@ public sealed partial class CombatEffectsService
     {
         if (Script(row) != "PinpointAttack2") return null;
         var (effect, ms) = MovementEffectById(_data, 1162411);
-        float distance = new SkillConfig(row).DescData is [var metres, ..] && float.TryParse(metres, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float read) ? read : 0;
+        float distance = new SkillConfig(row).DescData is [var metres, ..]
+            && float.TryParse(metres, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float read) ? read : 0;
         return effect != 0 && distance > 0 ? (DisplaceKind.CasterForward, distance, effect, ms) : null;
     }
 
@@ -1271,7 +1276,8 @@ public sealed partial class CombatEffectsService
         var logic = Numbers(row, "_kLogicData");
         int npc = 0, duration = 0, interval = 1000, protection = 0, charges = 0, waves = -1, touches = -1, atOnce = 0;
         var described = new SkillConfig(row).DescData;
-        double Desc(int index) => index < described.Length && double.TryParse(described[index], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double v) ? v : 0;
+        double Desc(int index) => index < described.Length
+            && double.TryParse(described[index], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double v) ? v : 0;
         bool trap = false;
         float radius = (float)(Numbers(row, "_kRange").FirstOrDefault(150) / 100);
         switch (script)
@@ -1422,7 +1428,8 @@ public sealed partial class CombatEffectsService
     {
         // Heal's enemy values are its second pair; AcolyteBD11 is its mode row under Holy Healing Light, with the same pairs and text.
         // Hero Saga: a SkillMechanics branch (bonus races, conditions) comes first; else the upstream's text-named branch.
-        var (amount, result) = Damage(attacker, MonsterFighter(target), row, branch ?? (script is "Heal" or "AcolyteBD11" ? 1 : Math.Max(SonicBlowBranch(s, target, row), DamageBranch(s, target, row))),
+        var (amount, result) = Damage(attacker, MonsterFighter(target), row,
+            branch ?? (script is "Heal" or "AcolyteBD11" ? 1 : Math.Max(SonicBlowBranch(s, target, row), DamageBranch(s, target, row))),
             GuardianPetRules.CriticalChance(row) + SkillParameterRules.CritChance(s, _data, row),
             GuardianPetRules.CriticalAtHp(row, target.Hp, target.Template.MaxHp));
         if (row.TryGetProperty("_ro3GuardianFixedHit", out var fixedValue))

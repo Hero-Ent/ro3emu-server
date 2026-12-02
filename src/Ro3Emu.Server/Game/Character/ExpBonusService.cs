@@ -201,7 +201,8 @@ public sealed class ExpBonusService
             var data = new
             {
                 multiplier = _multiplier,
-                description = "Multiplicador de bônus de EXP para o servidor Hero Saga (fase Beta). Exemplo: 0 = sem bônus (1x normal), 1 = +1x bônus (2x total), 10 = +10x bônus (11x total), 50 = +50x bônus (51x total), 100 = +100x bônus (101x total)."
+                description = "Multiplicador de bônus de EXP para o servidor Hero Saga (fase Beta). Exemplo: 0 = sem bônus (1x normal), "
+                    + "1 = +1x bônus (2x total), 10 = +10x bônus (11x total), 50 = +50x bônus (51x total), 100 = +100x bônus (101x total)."
             };
             string dir = Path.GetDirectoryName(_configFilePath)!;
             if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);

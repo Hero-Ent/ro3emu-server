@@ -174,7 +174,7 @@ public sealed class ConfigViewTests
 
     // Each client field name written as a string outside Data/Config is a read the startup check cannot see. The
     // count only goes down: lower it when a change removes such reads, never raise it.
-    private const int FieldNamesOutsideViews = 2702; // 2638 do upstream + 64 do Hero Saga (SkillMechanics, cenas scriptadas, launcher)
+    private const int FieldNamesOutsideViews = 2295; // 2227 do upstream + 68 do Hero Saga (SkillMechanics, cenas roteirizadas, launcher)
     private const int KeyValueTableReadsOutsideViews = 0;
     private static readonly string Obj = Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar;
 

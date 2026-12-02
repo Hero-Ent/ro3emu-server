@@ -164,7 +164,8 @@ public static class SkillMechanics
                         try
                         {
                             bool byGroup = entry.Name.StartsWith("group:", StringComparison.Ordinal);
-                            if (!int.TryParse(byGroup ? entry.Name[6..] : entry.Name, out int buff)) throw new InvalidDataException($"buff key '{entry.Name}' is not a BuffConfig id or group:<_iBuffID>");
+                            if (!int.TryParse(byGroup ? entry.Name[6..] : entry.Name, out int buff))
+                                throw new InvalidDataException($"buff key '{entry.Name}' is not a BuffConfig id or group:<_iBuffID>");
                             var table = byGroup ? GroupTriggers : Triggers;
                             if (table.ContainsKey(buff)) throw new InvalidDataException($"buff trigger {entry.Name} is defined twice");
                             var e = entry.Value;

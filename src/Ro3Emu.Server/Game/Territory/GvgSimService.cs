@@ -368,7 +368,8 @@ public sealed class GvgSimService
                 if (parts[1] == "A") _attackGuild.TrySetResult(guild);
                 else if (parts[1] == "D") _defenseGuild.TrySetResult(guild);
                 return;
-            case "@applied" when parts.Length >= 3 && long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out long role) && long.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out long target):
+            case "@applied" when parts.Length >= 3 && long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out long role)
+                && long.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out long target):
                 _applied.Enqueue((role, target));
                 if (Interlocked.Exchange(ref _approving, 1) == 0) _ = Task.Run(ApproveLoopAsync);
                 return;

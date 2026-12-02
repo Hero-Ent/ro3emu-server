@@ -312,7 +312,8 @@ public sealed partial class CombatEffectsService
         var start = boss.Pos;
         float distance = Math.Min(skill.Radius, 14f);
         var end = WalkableEnd(boss.SceneEntry, start, (float)Math.Sin(radians) * distance, (float)Math.Cos(radians) * distance);
-        if (_worldData.Map(boss.SceneEntry)?.Nav is { } nav && (nav.WalkHeight(end.X + 1f, end.Z, end.Y) is not float h || MathF.Abs(h - end.Y) > 2f || !nav.CanWalk(end.X, end.Y, end.Z, end.X + 1.2f, end.Z)))
+        if (_worldData.Map(boss.SceneEntry)?.Nav is { } nav && (nav.WalkHeight(end.X + 1f, end.Z, end.Y) is not float h || MathF.Abs(h - end.Y) > 2f
+            || !nav.CanWalk(end.X, end.Y, end.Z, end.X + 1.2f, end.Z)))
             end = WalkableEnd(boss.SceneEntry, start, (float)Math.Sin(radians) * Math.Max(0, distance - 2f), (float)Math.Cos(radians) * Math.Max(0, distance - 2f));
         if (MonsterService.Distance(start.X, start.Z, end.X, end.Z) < 0.5f) return;
         boss.Moving = false;

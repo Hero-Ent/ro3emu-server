@@ -18,20 +18,20 @@ public sealed class CodeShapeTests
     private const int MaxGameClassLines = 2500;
     private const int MaxLineLength = 200;
 
-    private const int MethodsOver80Lines = 89; // 83 do upstream + 6 do Hero Saga
+    private const int MethodsOver80Lines = 73; // 66 do upstream + 7 do Hero Saga
     private const int MethodsOver10ParamsInGame = 9; // 7 do upstream + 2 do Hero Saga
     private const int ClassesWith15OrMoreDependencies = 25;
     private const int ClassesOver20Dependencies = 0;
-    private const int ClassesOver2500LinesInGame = 1; // 0 do upstream + 1 do Hero Saga (CombatEffectsService: Impacts/Falcon do Hero Saga)
-    private const int RoleNullForgiving = 967; // 961 do upstream + 6 do Hero Saga
-    private const int LinesOver200Chars = 90; // 85 do upstream + 5 do Hero Saga
+    private const int ClassesOver2500LinesInGame = 1; // 0 do upstream + 1 do Hero Saga (CombatEffectsService: Impacts/Falcon)
+    private const int RoleNullForgiving = 964; // 958 do upstream + 6 do Hero Saga
+    private const int LinesOver200Chars = 0;
     private const int ExposedHookLists = 0;
     private const int NumericIsOpenCalls = 0;
     private const int NumericStatIndexers = 0;
     private const int NumericRouteMaps = 0;
     private const int PragmaCs1998InServer = 0;
     private const int LinearRoleScansInServer = 0;
-    private const int NumericSendGameCalls = 48;
+    private const int NumericSendGameCalls = 0;
     private const int SystemClockCallsInGame = 0;
     private const int AdHocResetOffsetsInGame = 0;
     private const int PrivateRepoRootHelpersInTests = 0;
