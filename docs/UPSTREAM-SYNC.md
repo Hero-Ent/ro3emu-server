@@ -53,13 +53,24 @@ Decisões:
   `LauncherConfig`, `ClientTools` e testes do patcher ficaram os do Hero; `ChannelSignature.cs`/`SigningKeyLoader.cs` fora.
 - **Mecânica de cast:** a do Hero manda (trava de andar `Combat.CastWalkLock`, fila de toque, andar não interrompe cast,
   graça de 500 ms). A trava `CastWalkLockUntilMs`/`WalkHoldMs` do upstream existe mas não é usada no caminho do cast.
-- **`ApplyEffectsAsync`:** mantida a do Hero inteira (impactos, canhão, pendentes); a quebra em helpers do upstream
-  (`EffectContext`, mira por texto e ódio por dano) não entrou nesse caminho.
+- **`ApplyEffectsAsync`:** a estrutura do upstream (`EffectContext` e helpers) com as mecânicas Hero carregadas por ela
+  (`SkillMechanics`, `Impact`, tiro de torreta, falcão/lobo, Double Attack, `PendantFlightAsync`, `ApplyHeroAfterHitAsync`).
+  Na etapa 3 a do Hero tinha ficado inteira e isso apagou o que o upstream fez dentro dela (King's Grace, Psalm Shield, ódio
+  por dano/cura, Provoke, áreas de texto em jogadores, `HostileBuffs`, `Wound`); o commit pós-merge refez o merge.
 - **Avisos de chefe:** `GroundWarnings`/`HitRings` do upstream primeiro; o telegrafo Hero (`WarningEffect`) só quando o
-  upstream não tem aviso para a skill (sem aviso duplo).
+  upstream não tem aviso para a skill e o show não desenha os próprios (`ShowDrawsOwnWarnings`, sem aviso duplo).
 - **Masmorras:** cenas Hero; Shuffle (jogo do sino do Louie) e Slide do upstream e o canhão do `RaidTrialsService` ficaram de
-  fora, com os testes deles.
+  fora, com os testes deles. `Reconstructed/scripted-scenes.json` é o do Hero (o do upstream pedia o Shuffle e deixava o
+  Louie mudo).
 - **Launcher:** o do Hero (sem a máquina de estados do upstream); `ThrottledProgress.cs` restaurado.
+- **Shield Block:** o toque de contra-ataque passa por fora da fila de cast do Hero (senão o Parry acabava na fila).
+- **Mapa do tesouro:** o fluxo novo do upstream (ponto em qualquer mapa, leva o jogador, gasta no dig); o teste Hero segue
+  a viagem.
+- **Testes com dados do cliente:** o upstream passou a testar contra o cliente Genesis 2026.11.24.1 (Dracula sexta 19:30,
+  OnePiece triplicado); como o servidor usa os dados do cliente do Hero, esses testes ficam com os valores do nosso cliente.
+  Ao atualizar o cliente do Hero, reaplicar `git show 42a43a06 -- tests`.
+- **Testes pulados com motivo Hero:** hold do Lock skill até o StartMoveTime, chant no meio da caminhada tocado andando,
+  take-off/landing do High-Energy Impact (o Hero usa o leap-slam) — a mecânica Hero manda.
 - Limites do `CodeShapeTests`/`ConfigViewTests` e snapshots de ordem de hooks/ciclo de vida atualizados com a parte Hero
   anotada.
 

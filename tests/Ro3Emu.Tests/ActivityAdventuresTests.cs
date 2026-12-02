@@ -866,6 +866,9 @@ public sealed class ActivityAdventuresTests : IAsyncLifetime
         { ItemGuid = session.Items.Single(i => i.Entry == 1112001).Guid, ItemCount = 1 });
         Assert.Equal(0, (await Next(alice, CharacterService.ItemUse, ItemUseResp.Parser)).Result);
         var cursor = await Next(alice, 5064, DBTreasureInfoIncrement.Parser, i => i.PointId > 0);
+        // The map picks a point on any map and takes its reader there (TreasureMapLeadsToItsPointFromAnyMap).
+        long scene = _app.Services.GetRequiredService<SceneService>().TreasurePoint(cursor.PointId)!.Value.Scene;
+        if (scene != 10110) await FollowTripAsync(alice, scene);
 
         long npc = SceneService.TreasureUidPrefix | session.Role!.Id;
         var shown = await Next(alice, GameAoiSink.SyncAoiView, AoIViewChangeData.Parser,
