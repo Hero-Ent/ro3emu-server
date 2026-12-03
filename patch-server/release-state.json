@@ -1,9 +1,9 @@
 {
     "_comentario":  "Atualizado automaticamente pelo PUBLICAR_ATUALIZACAO.cmd. Guarda a ultima versao publicada e uma impressao digital (hash) do codigo que gera o cliente e o launcher, para saber se algo mudou. Faca commit deste arquivo junto com channels/ e manifests/.",
-    "clientVersion":  "1.1.9",
-    "clientInputsHash":  "9ad3a0e19b02436eb12122a0bfddd07a63d185306d455e88894f79ef8fa7791a",
-    "launcherVersion":  "1.1.9",
-    "launcherInputsHash":  "188b6ae909b8aafc6a9ccb22ff4215e2adc9da3545922134b17d6a6c70c08869",
-    "updated":  "2026-11-16 10:35:05",
+    "clientVersion":  "1.1.10",
+    "clientInputsHash":  "56b68ccce060df67f01f5f0d55894eec411d18f35e34f429c2245018d1b2c6a0",
+    "launcherVersion":  "1.1.10",
+    "launcherInputsHash":  "38a4d7612d1c2451be8d1f55d56329ff015f302e671e9ee869f7b5e2ae6e87df",
+    "updated":  "2026-12-02 23:40:15",
     "by":  "User"
 }

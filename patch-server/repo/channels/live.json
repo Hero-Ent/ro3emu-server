@@ -1,12 +1,12 @@
 {
   "channel": "live",
-  "version": "1.1.9",
-  "manifest": "manifests/1.1.9.json.zst",
-  "manifestSha256": "311e19e80a7c1727ca45fbcea7128eb2f7f02c5c3c6dd98d29e515e783ecddbe",
-  "published": "2026-11-16T13:34:39.2940127+00:00",
+  "version": "1.1.10",
+  "manifest": "manifests/1.1.10.json.zst",
+  "manifestSha256": "ea0419ab0438d9b1d80234ce7c1d2dbc19e3dfad6e541eb6f5bdc1ae73ba64db",
+  "published": "2026-12-03T02:39:48.1256295+00:00",
   "launcher": {
-    "version": "1.1.9",
-    "url": "launcher/1.1.9/Ro3EmuLauncher.exe",
-    "sha256": "fdfe343ae1997c08febd1ee97eebea7337f3d1f5a9ecf7daf58aec930e0afac7"
+    "version": "1.1.10",
+    "url": "launcher/1.1.10/Ro3EmuLauncher.exe",
+    "sha256": "bbf48dd0f9ff9597f75f409924fd75d9cf8cd6a272bd98fa59292be9c41cfa0b"
   }
 }
