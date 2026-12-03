@@ -25,7 +25,7 @@ namespace Ro3Emu.ClientHooks
 
         private static readonly HashSet<int> Done = new HashSet<int>();
         private static int _frame;
-        private static int _lastActiveInputIndex = 0;
+        private static int _lastActiveInputIndex;
 
         /// <summary>Called every frame; looks for the views every 10th frame (GameObject.Find only sees active objects).</summary>
         public static void Tick()

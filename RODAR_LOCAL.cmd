@@ -14,7 +14,7 @@ set "SERVER_EXE=%~dp0src\Ro3Emu.Server\bin\Debug\net10.0\Ro3Emu.Server.exe"
 set "CLIENT_DIR=%~dp0Client\Ragnarok3"
 rem ro3.exe sai com codigo 70 sem a launcher proof (RO3_LAUNCH_PIPE_HANDLE): a ClientTools "launch" entrega a prova.
 set "CLIENTTOOLS_EXE=%~dp0src\Ro3Emu.ClientTools\bin\Debug\net10.0\win-x64\Ro3Emu.ClientTools.exe"
-set "SERVER_ARGS=--environment Development --Ro3Emu:DataDir="%DATADIR%" --Ro3Emu:PublicHost=127.0.0.1 --Ro3Emu:PreloadGameData=true --Ro3Emu:AllowInGameRegistration=true"
+set "SERVER_ARGS=--environment Development --Ro3Emu:DataDir="%DATADIR%" --Ro3Emu:PublicHost=127.0.0.1 --Ro3Emu:PreloadGameData=true --Ro3Emu:AllowInGameRegistration=true --Ro3Emu:SoloWorld:Bots=1000 --Ro3Emu:Voice:Port=33101"
 
 set "BUILD=1"
 set "CLIENT=1"
@@ -35,16 +35,18 @@ if not exist "%~dp0Client\Ragnarok3\ro3_Data\StreamingAssets\VFS" (
 
 if "%BUILD%"=="1" (
     echo [Status]: Compilando Ro3Emu.Server ^(Debug^)...
-    dotnet build src/Ro3Emu.Server -c Debug -v q -nologo -clp:ErrorsOnly
-    if errorlevel 1 (
+    set "FALHOU="
+    dotnet build src/Ro3Emu.Server -c Debug -v q -nologo -clp:ErrorsOnly || set "FALHOU=1"
+    if defined FALHOU (
         echo [Error]: Falha na compilacao.
         pause
         exit /b 1
     )
     if "%CLIENT%"=="1" (
         echo [Status]: Compilando Ro3Emu.ClientTools ^(Debug^)...
-        dotnet build src/Ro3Emu.ClientTools -c Debug -v q -nologo -clp:ErrorsOnly
-        if errorlevel 1 (
+        set "FALHOU="
+        dotnet build src/Ro3Emu.ClientTools -c Debug -v q -nologo -clp:ErrorsOnly || set "FALHOU=1"
+        if defined FALHOU (
             echo [Error]: Falha na compilacao.
             pause
             exit /b 1

@@ -14,6 +14,8 @@ namespace Ro3Emu.Server.Game;
 /// </summary>
 public sealed class ExpBonusService
 {
+    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
+
     private readonly IOptions<ServerOptions> _options;
     private readonly ILogger<ExpBonusService>? _log;
     private readonly TimeProvider _clock;
@@ -206,7 +208,7 @@ public sealed class ExpBonusService
             };
             string dir = Path.GetDirectoryName(_configFilePath)!;
             if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-            string json = JsonSerializer.Serialize(data, new JsonSerializerOptions { WriteIndented = true });
+            string json = JsonSerializer.Serialize(data, IndentedJson);
             File.WriteAllText(_configFilePath, json);
             _lastFileWriteTime = File.GetLastWriteTimeUtc(_configFilePath);
 

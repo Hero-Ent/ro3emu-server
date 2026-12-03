@@ -113,7 +113,7 @@ public static class ReleaseBuilder
         foreach (var file in Directory.EnumerateFiles(clientDir, "*", SearchOption.AllDirectories))
         {
             string rel = Path.GetRelativePath(clientDir, file).Replace('\\', '/');
-            if (rel.StartsWith(".ro3") || rel.StartsWith("Logs/") || rel.StartsWith("ro3emu/") || rel.StartsWith("ro3emu-backup/") || rel.EndsWith(".log"))
+            if (rel.StartsWith(".ro3", StringComparison.Ordinal) || rel.StartsWith("Logs/", StringComparison.Ordinal) || rel.StartsWith("ro3emu/", StringComparison.Ordinal) || rel.StartsWith("ro3emu-backup/", StringComparison.Ordinal) || rel.EndsWith(".log", StringComparison.Ordinal))
                 continue;
             list.Add((rel, new FileInfo(file).Length));
         }

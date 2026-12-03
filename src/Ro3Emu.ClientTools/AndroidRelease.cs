@@ -159,7 +159,7 @@ public static class AndroidRelease
         var result = new Dictionary<string, List<string>>();
         for (int i = 0; i < args.Length; i++)
         {
-            if (!args[i].StartsWith("--") || i + 1 >= args.Length) throw new ArgumentException($"expected --option value, got '{args[i]}'");
+            if (!args[i].StartsWith("--", StringComparison.Ordinal) || i + 1 >= args.Length) throw new ArgumentException($"expected --option value, got '{args[i]}'");
             string name = args[i][2..];
             if (!result.TryGetValue(name, out var list)) result[name] = list = [];
             list.Add(args[++i]);

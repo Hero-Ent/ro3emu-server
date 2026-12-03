@@ -12,7 +12,7 @@ set "PATH=%PATH%;C:\Program Files\dotnet"
 where dotnet >nul 2>&1
 if errorlevel 1 (
     echo [ERRO] O .NET SDK nao foi encontrado no PATH do sistema.
-    echo Certifique-se de que o .NET 10 SDK esta instalado.
+    echo Certifique-se de que o .NET 11 SDK esta instalado.
     echo.
     pause
     exit /b 1
@@ -20,19 +20,21 @@ if errorlevel 1 (
 
 echo [1/4] Compilando Servidor (Ro3Emu.Server) em Debug...
 dotnet build src/Ro3Emu.Server -c Debug -v q -nologo -clp:ErrorsOnly
-if errorlevel 1 goto FALHA
+if not "%errorlevel%"=="0" goto FALHA
 
 echo [2/4] Compilando Setup (Ro3Emu.Setup) em Debug...
 dotnet build src/Ro3Emu.Setup -c Debug -v q -nologo -clp:ErrorsOnly
-if errorlevel 1 goto FALHA
+if not "%errorlevel%"=="0" goto FALHA
 
 echo [3/4] Compilando ClientHooks e Loc em Debug...
 dotnet build src/Ro3Emu.ClientHooks -c Debug -v q -nologo -clp:ErrorsOnly
+if not "%errorlevel%"=="0" goto FALHA
 dotnet build src/Ro3Emu.Loc -c Debug -v q -nologo -clp:ErrorsOnly
+if not "%errorlevel%"=="0" goto FALHA
 
 echo [4/4] Compilando Fake Players (Ro3Emu.FakePlayers) em Release...
 dotnet build src/Ro3Emu.FakePlayers -c Release -v q -nologo -clp:ErrorsOnly
-if errorlevel 1 goto FALHA
+if not "%errorlevel%"=="0" goto FALHA
 
 echo.
 echo ============================================================

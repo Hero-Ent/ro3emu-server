@@ -7,6 +7,8 @@ namespace Ro3Emu.Launcher;
 /// <summary>launcher.json: built into the exe (LauncherConfigFile in the csproj); a file beside the exe wins.</summary>
 public sealed class LauncherConfig
 {
+    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
+
     [JsonPropertyName("repository")] public string Repository { get; set; } = "http://localhost:8790/";
     [JsonPropertyName("fallbackRepository")] public string? FallbackRepository { get; set; }
     [JsonPropertyName("channel")] public string Channel { get; set; } = "test";
@@ -52,7 +54,7 @@ public sealed class LauncherConfig
             {
                 try
                 {
-                    File.WriteAllText(besideExe, JsonSerializer.Serialize(cfg, new JsonSerializerOptions { WriteIndented = true }));
+                    File.WriteAllText(besideExe, JsonSerializer.Serialize(cfg, IndentedJson));
                 }
                 catch { }
             }
